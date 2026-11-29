@@ -1074,3 +1074,114 @@ mod tests {
         }
     }
 }
+
+
+/// Semantic PII classifier & reversible anonymizer (Wave 3 — Issue #237).
+/// Supports persons (with honorifics/context), organizations, IPv4 addresses, emails, and API tokens.
+pub struct SemanticPiiClassifier;
+
+#[derive(Debug, Clone, Default)]
+pub struct PiiVault {
+    pub entries: HashMap<String, String>,
+}
+
+impl SemanticPiiClassifier {
+    /// Anonymize PII entities reversibly into `[PII_<TYPE>_<N>]` tokens stored in a `PiiVault`.
+    pub fn anonymize(text: &str) -> (String, PiiVault) {
+        let mut vault = PiiVault::default();
+        let mut masked = text.to_string();
+        let mut idx = 1usize;
+
+        // 1. Secrets & API tokens (sk-..., ghp_..., AIza...)
+        for mat in RE_OPENAI_KEY.find_iter(text) {
+            let val = mat.as_str().to_string();
+            let token = format!("[PII_TOKEN_{}]", idx);
+            idx += 1;
+            vault.entries.insert(token.clone(), val.clone());
+            masked = masked.replace(&val, &token);
+        }
+
+        // 2. IPv4 addresses
+        if let Ok(re_ip) = regex::Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}\b") {
+            let snapshot = masked.clone();
+            for mat in re_ip.find_iter(&snapshot) {
+                let val = mat.as_str().to_string();
+                let token = format!("[PII_IP_{}]", idx);
+                idx += 1;
+                vault.entries.insert(token.clone(), val.clone());
+                masked = masked.replace(&val, &token);
+            }
+        }
+
+        // 3. Emails
+        if let Ok(re_email) =
+            regex::Regex::new(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+        {
+            let snapshot = masked.clone();
+            for mat in re_email.find_iter(&snapshot) {
+                let val = mat.as_str().to_string();
+                let token = format!("[PII_EMAIL_{}]", idx);
+                idx += 1;
+                vault.entries.insert(token.clone(), val.clone());
+                masked = masked.replace(&val, &token);
+            }
+        }
+
+        // 4. Contextual persons (M./Mme/Dr + Capitalized Name) & organizations (Société/Corp/SAS/SARL)
+        if let Ok(re_person) =
+            regex::Regex::new(r"\b(?:M\.|Mme|Dr|Mr|Mrs)\s+[A-Z][a-zA-ZÀ-ÿ-]+(?:\s+[A-Z][a-zA-ZÀ-ÿ-]+)?")
+        {
+            let snapshot = masked.clone();
+            for mat in re_person.find_iter(&snapshot) {
+                let val = mat.as_str().to_string();
+                let token = format!("[PII_PERSON_{}]", idx);
+                idx += 1;
+                vault.entries.insert(token.clone(), val.clone());
+                masked = masked.replace(&val, &token);
+            }
+        }
+
+        if let Ok(re_org) =
+            regex::Regex::new(r"\b[A-Z][a-zA-Z0-9À-ÿ-]+\s+(?:SAS|SARL|Corp|Inc|GmbH)\b")
+        {
+            let snapshot = masked.clone();
+            for mat in re_org.find_iter(&snapshot) {
+                let val = mat.as_str().to_string();
+                let token = format!("[PII_ORG_{}]", idx);
+                idx += 1;
+                vault.entries.insert(token.clone(), val.clone());
+                masked = masked.replace(&val, &token);
+            }
+        }
+
+        (masked, vault)
+    }
+
+    /// Restore anonymized `[PII_...]` placeholders back to original values.
+    pub fn deanonymize(text: &str, vault: &PiiVault) -> String {
+        let mut restored = text.to_string();
+        for (token, original) in &vault.entries {
+            restored = restored.replace(token, original);
+        }
+        restored
+    }
+}
+
+#[cfg(test)]
+mod semantic_pii_tests {
+    use super::*;
+
+    #[test]
+    fn anonymizes_and_restores_pii_reversibly() {
+        let input = "Contacter M. Dupont (joseph@zacharie.org) sur 192.168.0.170 pour Zacharie SAS";
+        let (masked, vault) = SemanticPiiClassifier::anonymize(input);
+        assert!(!masked.contains("192.168.0.170"));
+        assert!(!masked.contains("joseph@zacharie.org"));
+        assert!(!masked.contains("M. Dupont"));
+        assert!(!masked.contains("Zacharie SAS"));
+        assert!(masked.contains("[PII_"));
+
+        let restored = SemanticPiiClassifier::deanonymize(&masked, &vault);
+        assert_eq!(restored, input);
+    }
+}

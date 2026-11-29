@@ -10,5 +10,6 @@ pub mod inference;
 pub mod logs;
 pub mod metrics;
 pub mod models;
+pub mod section9;
 pub mod system_prompts;
 pub mod vector_stores;

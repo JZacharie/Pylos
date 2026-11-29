@@ -297,3 +297,46 @@ impl LlmPlugin for StructuredOutputPlugin {
         Ok(())
     }
 }
+
+
+/// Metrics for JSON Schema validation & correction retries (Wave 3 — Issue #239).
+#[derive(Debug, Default)]
+pub struct ValidationMetrics {
+    pub validations_total: std::sync::atomic::AtomicU64,
+    pub validations_failed: std::sync::atomic::AtomicU64,
+    pub retries_total: std::sync::atomic::AtomicU64,
+    pub escalations_total: std::sync::atomic::AtomicU64,
+}
+
+impl ValidationMetrics {
+    pub fn record_success(&self) {
+        self.validations_total
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn record_failure(&self, retries: u64, escalated: bool) {
+        self.validations_total
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.validations_failed
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.retries_total
+            .fetch_add(retries, std::sync::atomic::Ordering::Relaxed);
+        if escalated {
+            self.escalations_total
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    pub fn failure_rate(&self) -> f64 {
+        let total = self
+            .validations_total
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if total == 0 {
+            return 0.0;
+        }
+        let failed = self
+            .validations_failed
+            .load(std::sync::atomic::Ordering::Relaxed);
+        failed as f64 / total as f64
+    }
+}

@@ -3,6 +3,7 @@
 pub mod batching;
 pub mod budget_plugin;
 pub mod cache_aligner;
+pub mod cel_router;
 pub mod config_store;
 pub mod guardrails;
 pub mod mcp;
@@ -30,6 +31,7 @@ pub use mcp::{
 pub use batching::BatchingPlugin;
 pub use budget_plugin::BudgetPlugin;
 pub use cache_aligner::CacheAlignerPlugin;
+pub use cel_router::{CelRouter, CelRoutingContext, CelRoutingDecision, CelRoutingRule};
 pub use config_store::ConfigStore;
 pub use guardrails::GuardrailsPlugin;
 pub use mem0_plugin::Mem0Plugin;

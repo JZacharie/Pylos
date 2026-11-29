@@ -1,6 +1,6 @@
 use crate::interfaces::http::{
     access_control, auth, completions, config, embeddings, guardrails, health, images, inference,
-    logs, metrics, models, vector_stores,
+    logs, metrics, models, section9, vector_stores,
 };
 use crate::mcp;
 use crate::mcp_proxy;
@@ -288,6 +288,12 @@ pub fn create_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health::health_check))
         .route("/metrics", get(metrics::metrics))
+        // Wave 3 — Section 9 piloting & CEL routing (#235, #236, #238)
+        .route("/api/v1/fleet/status", get(section9::get_fleet_status))
+        .route("/api/v1/keys/provision", post(section9::provision_agent_key))
+        .route("/api/v1/keys/{agent_id}/usage", get(section9::get_agent_key_usage))
+        .route("/api/v1/routing/cel", get(section9::list_cel_rules))
+        .route("/api/v1/routing/cel", put(section9::reload_cel_rules))
         .merge(auth_routes)
         // Inférence
         .merge(inference_routes)
