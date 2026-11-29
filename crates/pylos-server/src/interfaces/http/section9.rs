@@ -95,7 +95,7 @@ pub async fn get_fleet_status(
 
     let cfg = state.config_store.get().await;
     let mut models = Vec::new();
-    for (prov_name, _prov) in &cfg.providers {
+    for prov_name in cfg.providers.keys() {
         if prov_name.to_lowercase().contains("ollama") || prov_name.to_lowercase().contains("vllm")
         {
             models.push(FleetModelStatus {
