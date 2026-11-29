@@ -59,7 +59,8 @@ impl CelRouter {
         vec![
             CelRoutingRule {
                 name: "sensitive-to-local-gpu".to_string(),
-                expression: "sensitivity_level == 'high' || sensitivity_level == 'critical'".to_string(),
+                expression: "sensitivity_level == 'high' || sensitivity_level == 'critical'"
+                    .to_string(),
                 target: "local_gpu".to_string(),
                 priority: 100,
                 enabled: true,
@@ -83,10 +84,13 @@ impl CelRouter {
 
     /// Replace routing rules dynamically without restarting Pylos.
     pub async fn reload_rules(&self, mut new_rules: Vec<CelRoutingRule>) {
-        new_rules.sort_by(|a, b| b.priority.cmp(&a.priority));
+        new_rules.sort_by_key(|a| std::cmp::Reverse(a.priority));
         let mut guard = self.rules.write().await;
         *guard = new_rules;
-        info!("CelRouter: {} routing rules reloaded dynamically", guard.len());
+        info!(
+            "CelRouter: {} routing rules reloaded dynamically",
+            guard.len()
+        );
     }
 
     pub async fn list_rules(&self) -> Vec<CelRoutingRule> {
@@ -96,7 +100,7 @@ impl CelRouter {
     pub async fn route(&self, ctx: &CelRoutingContext) -> CelRoutingDecision {
         let rules = self.rules.read().await;
         let mut sorted = rules.clone();
-        sorted.sort_by(|a, b| b.priority.cmp(&a.priority));
+        sorted.sort_by_key(|a| std::cmp::Reverse(a.priority));
 
         for rule in sorted {
             if !rule.enabled {
@@ -167,10 +171,18 @@ pub fn eval_cel_expr(expr: &str, ctx: &CelRoutingContext) -> bool {
 
 fn eval_clause(clause: &str, ctx: &CelRoutingContext) -> bool {
     if let Some((lhs, rhs)) = clause.split_once("==") {
-        return eval_eq(lhs.trim(), rhs.trim().trim_matches('\'').trim_matches('"'), ctx);
+        return eval_eq(
+            lhs.trim(),
+            rhs.trim().trim_matches('\'').trim_matches('"'),
+            ctx,
+        );
     }
     if let Some((lhs, rhs)) = clause.split_once("!=") {
-        return !eval_eq(lhs.trim(), rhs.trim().trim_matches('\'').trim_matches('"'), ctx);
+        return !eval_eq(
+            lhs.trim(),
+            rhs.trim().trim_matches('\'').trim_matches('"'),
+            ctx,
+        );
     }
     for (op, cmp_fn) in [
         (">=", (|a: f64, b: f64| a >= b) as fn(f64, f64) -> bool),
