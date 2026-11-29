@@ -290,10 +290,25 @@ pub fn create_router(state: AppState) -> Router {
         .route("/metrics", get(metrics::metrics))
         // Wave 3 — Section 9 piloting & CEL routing (#235, #236, #238)
         .route("/api/v1/fleet/status", get(section9::get_fleet_status))
-        .route("/api/v1/keys/provision", post(section9::provision_agent_key))
-        .route("/api/v1/keys/{agent_id}/usage", get(section9::get_agent_key_usage))
+        .route(
+            "/api/v1/keys/provision",
+            post(section9::provision_agent_key),
+        )
+        .route(
+            "/api/v1/keys/{agent_id}/usage",
+            get(section9::get_agent_key_usage),
+        )
         .route("/api/v1/routing/cel", get(section9::list_cel_rules))
         .route("/api/v1/routing/cel", put(section9::reload_cel_rules))
+        // P2 #244 — 2-GPU local model piloting policy & evaluator
+        .route(
+            "/api/v1/fleet/models/policy",
+            get(section9::get_gpu_model_policy).put(section9::update_gpu_model_policy),
+        )
+        .route(
+            "/api/v1/fleet/models/evaluate",
+            post(section9::evaluate_gpu_models),
+        )
         .merge(auth_routes)
         // Inférence
         .merge(inference_routes)

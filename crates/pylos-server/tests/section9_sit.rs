@@ -18,11 +18,26 @@ fn sit_non_exfiltration_semantic_pii_never_leaks_secrets_or_ips() {
         "Deployer M. Dupont (joseph@zacharie.org) sur 192.168.0.170 avec sk-test1234567890abcdef1234567890abcdef pour Zacharie SAS";
     let (masked, vault) = SemanticPiiClassifier::anonymize(sensitive_prompt);
 
-    assert!(!masked.contains("192.168.0.170"), "IP leaked in masked prompt");
-    assert!(!masked.contains("joseph@zacharie.org"), "Email leaked in masked prompt");
-    assert!(!masked.contains("M. Dupont"), "Person leaked in masked prompt");
-    assert!(!masked.contains("Zacharie SAS"), "Org leaked in masked prompt");
-    assert!(!masked.contains("sk-test1234567890"), "API token leaked in masked prompt");
+    assert!(
+        !masked.contains("192.168.0.170"),
+        "IP leaked in masked prompt"
+    );
+    assert!(
+        !masked.contains("joseph@zacharie.org"),
+        "Email leaked in masked prompt"
+    );
+    assert!(
+        !masked.contains("M. Dupont"),
+        "Person leaked in masked prompt"
+    );
+    assert!(
+        !masked.contains("Zacharie SAS"),
+        "Org leaked in masked prompt"
+    );
+    assert!(
+        !masked.contains("sk-test1234567890"),
+        "API token leaked in masked prompt"
+    );
 
     let restored = SemanticPiiClassifier::deanonymize(&masked, &vault);
     assert_eq!(restored, sensitive_prompt);
@@ -116,4 +131,49 @@ async fn sit_fleet_status_and_agent_key_provisioning_e2e() {
         .await
         .unwrap();
     assert_eq!(usage_resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn sit_gpu_model_piloting_and_policy_hot_reload() {
+    let state = AppState::from_config(None)
+        .await
+        .expect("AppState init for SIT");
+    let app = create_router(state);
+
+    // 1. Read default 2-GPU piloting policy
+    let pol_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/fleet/models/policy")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pol_resp.status(), StatusCode::OK);
+
+    // 2. Evaluate high cloud escalation with free VRAM -> UPGRADE_MODEL
+    let eval_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/fleet/models/evaluate")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"free_vram_gb":20.65,"cloud_escalation_rate":0.48,"avg_local_latency_ms":650,"active_models":["ollama-jo3"]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(eval_resp.status(), StatusCode::OK);
+    let body_bytes = axum::body::to_bytes(eval_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let decision: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    assert_eq!(decision["action"], "UPGRADE_MODEL");
+    assert_eq!(decision["gitops_pr_required"], true);
+    assert!(decision["estimated_cloud_token_savings_pct"].as_f64().unwrap() > 0.0);
 }

@@ -275,3 +275,168 @@ pub async fn reload_cel_rules(
     )
         .into_response()
 }
+
+// ---------------------------------------------------------------------------
+// P2 #244 — 2-GPU Local Model Piloting Policy & Recommendation Evaluator
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GpuPilotingPolicy {
+    pub min_free_vram_gb: f64,
+    pub max_cloud_escalation_rate: f64,
+    pub max_local_latency_ms: u64,
+    pub candidate_upgrade_model: String,
+    pub fallback_compact_model: String,
+    pub auto_gitops_pr: bool,
+}
+
+impl Default for GpuPilotingPolicy {
+    fn default() -> Self {
+        Self {
+            min_free_vram_gb: 6.0,
+            max_cloud_escalation_rate: 0.25,
+            max_local_latency_ms: 2_500,
+            candidate_upgrade_model: "qwen2.5-coder:14b-instruct-q4_K_M".to_string(),
+            fallback_compact_model: "qwen2.5-coder:7b-instruct-q4_K_M".to_string(),
+            auto_gitops_pr: true,
+        }
+    }
+}
+
+static GPU_POLICY: LazyLock<Arc<RwLock<GpuPilotingPolicy>>> =
+    LazyLock::new(|| Arc::new(RwLock::new(GpuPilotingPolicy::default())));
+
+#[derive(Debug, Deserialize)]
+pub struct GpuEvaluateRequest {
+    pub free_vram_gb: f64,
+    pub cloud_escalation_rate: f64,
+    pub avg_local_latency_ms: u64,
+    #[serde(default)]
+    pub active_models: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct GpuModelDecision {
+    pub action: String,
+    pub recommended_model: Option<String>,
+    pub estimated_cloud_token_savings_pct: f64,
+    pub gitops_pr_required: bool,
+    pub reason: String,
+    pub policy: GpuPilotingPolicy,
+}
+
+/// `GET /api/v1/fleet/models/policy` — Read current 2-GPU piloting thresholds (#244).
+pub async fn get_gpu_model_policy() -> impl IntoResponse {
+    let policy = GPU_POLICY.read().await.clone();
+    Json(serde_json::json!({
+        "status": "ok",
+        "policy": policy
+    }))
+}
+
+/// `PUT /api/v1/fleet/models/policy` — Hot-reload 2-GPU piloting thresholds (#244).
+pub async fn update_gpu_model_policy(
+    headers: HeaderMap,
+    Json(policy): Json<GpuPilotingPolicy>,
+) -> impl IntoResponse {
+    if !check_amaraki_auth(&headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Invalid AMARAKI_API_KEY" })),
+        )
+            .into_response();
+    }
+    *GPU_POLICY.write().await = policy.clone();
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "status": "ok",
+            "policy": policy
+        })),
+    )
+        .into_response()
+}
+
+/// `POST /api/v1/fleet/models/evaluate` — Evaluate Kusanagi GPU telemetry & cloud escalation (#244).
+pub async fn evaluate_gpu_models(
+    headers: HeaderMap,
+    Json(req): Json<GpuEvaluateRequest>,
+) -> impl IntoResponse {
+    if !check_amaraki_auth(&headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "Invalid AMARAKI_API_KEY" })),
+        )
+            .into_response();
+    }
+
+    let policy = GPU_POLICY.read().await.clone();
+    let (action, recommended_model, savings_pct, gitops_pr, reason) =
+        if req.free_vram_gb < 1.5 || req.avg_local_latency_ms > policy.max_local_latency_ms {
+            (
+                "DOWNGRADE_OR_UNLOAD".to_string(),
+                Some(policy.fallback_compact_model.clone()),
+                0.0,
+                policy.auto_gitops_pr,
+                format!(
+                    "Pressure GPU détectée (VRAM libre={:.2} Go, latence={} ms > {} ms) -> bascule vers modèle compact",
+                    req.free_vram_gb, req.avg_local_latency_ms, policy.max_local_latency_ms
+                ),
+            )
+        } else if req.free_vram_gb >= policy.min_free_vram_gb
+            && req.cloud_escalation_rate > policy.max_cloud_escalation_rate
+        {
+            let savings = ((req.cloud_escalation_rate - policy.max_cloud_escalation_rate) * 100.0)
+                .clamp(5.0, 65.0);
+            (
+                "UPGRADE_MODEL".to_string(),
+                Some(policy.candidate_upgrade_model.clone()),
+                (savings * 10.0).round() / 10.0,
+                policy.auto_gitops_pr,
+                format!(
+                    "Escalade cloud élevée ({:.0}% > {:.0}%) avec {:.2} Go VRAM libre -> charger {} sur les 2 GPUs",
+                    req.cloud_escalation_rate * 100.0,
+                    policy.max_cloud_escalation_rate * 100.0,
+                    req.free_vram_gb,
+                    policy.candidate_upgrade_model
+                ),
+            )
+        } else if req.free_vram_gb >= policy.min_free_vram_gb && req.active_models.is_empty() {
+            (
+                "LOAD_MODEL".to_string(),
+                Some(policy.candidate_upgrade_model.clone()),
+                35.0,
+                policy.auto_gitops_pr,
+                format!(
+                    "Aucun modèle local actif avec {:.2} Go VRAM libre -> charger {}",
+                    req.free_vram_gb, policy.candidate_upgrade_model
+                ),
+            )
+        } else {
+            (
+                "KEEP".to_string(),
+                None,
+                0.0,
+                false,
+                format!(
+                    "Flotte 2 GPUs optimale (VRAM libre={:.2} Go, escalade cloud={:.0}%, latence={} ms)",
+                    req.free_vram_gb,
+                    req.cloud_escalation_rate * 100.0,
+                    req.avg_local_latency_ms
+                ),
+            )
+        };
+
+    (
+        StatusCode::OK,
+        Json(GpuModelDecision {
+            action,
+            recommended_model,
+            estimated_cloud_token_savings_pct: savings_pct,
+            gitops_pr_required: gitops_pr,
+            reason,
+            policy,
+        }),
+    )
+        .into_response()
+}
