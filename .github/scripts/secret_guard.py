@@ -10,7 +10,7 @@ Chaque repo conserve une copie identique dans .github/scripts/ pour la CI GitHub
 
 Commandes :
   python .github/scripts/secret_guard.py scan [--staged | --all]   (dans un repo ; copie workspace : python scripts/secret_guard.py scan)
-  python scripts/secret_guard.py verify-encrypted [--require-key]
+  python .github/scripts/secret_guard.py verify-encrypted [--require-key]   (copie workspace : python scripts/secret_guard.py verify-encrypted)
   python .github/scripts/secret_guard.py encrypt "<plaintext>"
   python .github/scripts/secret_guard.py decrypt "ENC[AES256_GCM_SIV,...]"
   python .github/scripts/secret_guard.py encrypt-file <path>
