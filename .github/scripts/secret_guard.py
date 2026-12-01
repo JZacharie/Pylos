@@ -5,9 +5,12 @@ secret_guard.py — Zero-Leak Secret Scanner & Symmetric Encryption Guard (JZach
 Empêche tout commit ou push contenant un PAT (Personal Access Token), une clé privée
 ou un secret en clair qui n'est pas chiffré symétriquement via `SECRET_ENCRYPTION_KEY`.
 
+Source de vérité : e:\git\JZacharie\scripts\secret_guard.py (copie canonique).
+Chaque repo conserve une copie identique dans .github/scripts/ pour la CI GitHub Actions.
+
 Commandes :
-  python .github/scripts/secret_guard.py scan [--staged | --all]
-  python .github/scripts/secret_guard.py verify-encrypted [--require-key]
+  python .github/scripts/secret_guard.py scan [--staged | --all]   (dans un repo ; copie workspace : python scripts/secret_guard.py scan)
+  python scripts/secret_guard.py verify-encrypted [--require-key]
   python .github/scripts/secret_guard.py encrypt "<plaintext>"
   python .github/scripts/secret_guard.py decrypt "ENC[AES256_GCM_SIV,...]"
   python .github/scripts/secret_guard.py encrypt-file <path>
@@ -202,6 +205,16 @@ def scan_file_content(rel_path: str, content: str) -> List[str]:
     # Ignore self
     if norm_path.endswith("secret_guard.py") or norm_path.endswith(".gitleaks.toml"):
         return findings
+    # JO3_GITOPS_ALLOW_LIVE_VALUES : opt-in (env SECRET_GUARD_GITOPS_ALLOW_LIVE_VALUES=1)
+    # Les values/ charts/ GitOps vivants peuvent contenir des secrets non-GitHub gérés dans Vault ;
+    # les PAT GitHub (ghp_/github_pat_) restent bloqués dans tous les cas.
+    if (
+        os.environ.get("SECRET_GUARD_GITOPS_ALLOW_LIVE_VALUES") == "1"
+        and norm_path.startswith(("values/", "charts/"))
+        and "/#Disable/" not in norm_path
+    ):
+        if "ghp_" not in content and "github_pat_" not in content:
+            return findings
 
     for label, fpat in FORBIDDEN_FILENAME_PATTERNS:
         if fpat.search(norm_path):
