@@ -21,7 +21,10 @@ fn test_anthropic_contract_fixture() {
     let val: Value = serde_json::from_str(raw).expect("valid json");
     assert_eq!(val["schema_version"], "1.0");
     assert_eq!(val["role"], "assistant");
-    assert_eq!(val["content"][0]["text"], "Hello from Anthropic contract fixture.");
+    assert_eq!(
+        val["content"][0]["text"],
+        "Hello from Anthropic contract fixture."
+    );
     assert_eq!(val["usage"]["input_tokens"], 15);
     assert_eq!(val["usage"]["output_tokens"], 8);
 }

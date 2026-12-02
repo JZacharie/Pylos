@@ -44,7 +44,9 @@ pub use provider_availability::{
     AvailabilityStatus, BillingTier, FinOpsRoutingStats, ProviderAvailabilityService,
     ProviderStatusSnapshot,
 };
-pub use quota_guard::{AccountQuotaSnapshot, QuotaGuard, QuotaOverview, QuotaStatus, RequestPriority};
+pub use quota_guard::{
+    AccountQuotaSnapshot, QuotaGuard, QuotaOverview, QuotaStatus, RequestPriority,
+};
 pub use rag_plugin::{RagConfig, RagPlugin};
 pub use rate_limit_plugin::RateLimitPlugin;
 pub use semantic_cache::SemanticCachePlugin;

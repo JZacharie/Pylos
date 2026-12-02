@@ -335,7 +335,11 @@ pub(crate) fn to_anthropic_request(
         messages,
         max_tokens,
         system,
-        temperature: if thinking.is_some() { None } else { req.temperature },
+        temperature: if thinking.is_some() {
+            None
+        } else {
+            req.temperature
+        },
         top_p: req.top_p,
         stream: if stream { Some(true) } else { None },
         stop_sequences,

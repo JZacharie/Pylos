@@ -53,7 +53,10 @@ impl SystemPromptStore {
     pub async fn list_prompts(&self) -> Result<Vec<SystemPrompt>, PylosError> {
         let rows = self
             .pool
-            .fetch_all("SELECT id, name, prompt FROM system_prompts ORDER BY id", vec![])
+            .fetch_all(
+                "SELECT id, name, prompt FROM system_prompts ORDER BY id",
+                vec![],
+            )
             .await
             .map_err(|e| PylosError::Internal(format!("Failed to list system prompts: {}", e)))?;
 

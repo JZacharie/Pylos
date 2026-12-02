@@ -220,7 +220,9 @@ impl InferenceOrchestrator {
             .partition(|(p, _, _, _)| self.availability.billing_tier(p.name()).is_priority_tier());
 
         if !tier1_supporting.is_empty() {
-            let rr_index = self.round_robin.select_and_advance(model, tier1_supporting.len());
+            let rr_index = self
+                .round_robin
+                .select_and_advance(model, tier1_supporting.len());
             tier1_supporting.rotate_left(rr_index);
             self.availability.record_priority_route();
             let selected_provider = &tier1_supporting[0].0;
@@ -233,7 +235,9 @@ impl InferenceOrchestrator {
                 selected_provider.name(),
             );
         } else if !tier2_supporting.is_empty() {
-            let rr_index = self.round_robin.select_and_advance(model, tier2_supporting.len());
+            let rr_index = self
+                .round_robin
+                .select_and_advance(model, tier2_supporting.len());
             tier2_supporting.rotate_left(rr_index);
             let has_priority_configured = allowed_providers
                 .iter()
@@ -332,7 +336,8 @@ impl InferenceOrchestrator {
                     Err(e) => {
                         warn!(provider = "antigravity", error = %e, "[QuotaGuard] Skipping/shedding antigravity");
                         if !e.to_string().contains("quota_low_shedding") {
-                            self.availability.mark_saturated("antigravity", 60, e.to_string());
+                            self.availability
+                                .mark_saturated("antigravity", 60, e.to_string());
                         }
                         last_error = Some(e);
                         continue;
@@ -516,7 +521,8 @@ impl InferenceOrchestrator {
                     Err(e) => {
                         warn!(provider = "antigravity", error = %e, "[QuotaGuard] Skipping/shedding antigravity");
                         if !e.to_string().contains("quota_low_shedding") {
-                            self.availability.mark_saturated("antigravity", 60, e.to_string());
+                            self.availability
+                                .mark_saturated("antigravity", 60, e.to_string());
                         }
                         last_error = Some(e);
                         continue;
@@ -748,7 +754,8 @@ impl InferenceOrchestrator {
                     Err(e) => {
                         warn!(provider = "antigravity", error = %e, "[QuotaGuard] Skipping/shedding antigravity");
                         if !e.to_string().contains("quota_low_shedding") {
-                            self.availability.mark_saturated("antigravity", 60, e.to_string());
+                            self.availability
+                                .mark_saturated("antigravity", 60, e.to_string());
                         }
                         last_error = Some(e);
                         continue;
@@ -945,7 +952,11 @@ fn model_supported_by(config: &ProviderConfig, model: &str) -> bool {
 }
 
 /// Mappe/traduit un modèle pour un provider de destination en cas de fallback.
-pub fn map_model_for_provider(provider_name: &str, model: &str, allowed_models: &[String]) -> String {
+pub fn map_model_for_provider(
+    provider_name: &str,
+    model: &str,
+    allowed_models: &[String],
+) -> String {
     // 1. Si le provider a des allowed_models configurés (et que ce n'est pas un wildcard), et que le modèle demandé n'y est pas :
     if !allowed_models.is_empty() && !allowed_models.iter().any(|m| m == "*" || m == model) {
         if let Some(first_allowed) = allowed_models.iter().find(|m| !m.contains('*')) {
@@ -1080,7 +1091,10 @@ fn split_incomplete_placeholder_tail(text: &str) -> (&str, &str) {
 }
 
 /// Estimate token usage when a streaming provider omits the final `usage` field.
-fn estimate_stream_usage(request: &PylosRequest, full_content: &str) -> pylos_core::domain::openai::Usage {
+fn estimate_stream_usage(
+    request: &PylosRequest,
+    full_content: &str,
+) -> pylos_core::domain::openai::Usage {
     let prompt_chars: usize = match request {
         PylosRequest::ChatCompletion(r) => r
             .messages
@@ -1122,49 +1136,47 @@ fn wrap_stream_with_post_hooks(
     let ctx_for_chunk = Arc::new(Mutex::new(ctx.clone()));
     let ctx_chunk_handle = ctx_for_chunk.clone();
 
-    let collected = stream.map(move |result| {
-        match result {
-            Ok(mut chunk) => {
-                if let Some(ref u) = chunk.usage {
-                    if let Ok(mut u_guard) = usage_acc.lock() {
-                        *u_guard = Some(u.clone());
-                    }
+    let collected = stream.map(move |result| match result {
+        Ok(mut chunk) => {
+            if let Some(ref u) = chunk.usage {
+                if let Ok(mut u_guard) = usage_acc.lock() {
+                    *u_guard = Some(u.clone());
                 }
+            }
 
-                if has_pii_mapping {
-                    if let Ok(mut tail) = tail_acc.lock() {
-                        if let Some(choice) = chunk.choices.first_mut() {
-                            if let Some(ref mut content) = choice.delta.content {
-                                if !tail.is_empty() {
-                                    let combined = format!("{}{}", *tail, content);
-                                    tail.clear();
-                                    *content = combined;
-                                }
-                                let (head, rest) = split_incomplete_placeholder_tail(content);
-                                if !rest.is_empty() {
-                                    *tail = rest.to_string();
-                                    *content = head.to_string();
-                                }
+            if has_pii_mapping {
+                if let Ok(mut tail) = tail_acc.lock() {
+                    if let Some(choice) = chunk.choices.first_mut() {
+                        if let Some(ref mut content) = choice.delta.content {
+                            if !tail.is_empty() {
+                                let combined = format!("{}{}", *tail, content);
+                                tail.clear();
+                                *content = combined;
+                            }
+                            let (head, rest) = split_incomplete_placeholder_tail(content);
+                            if !rest.is_empty() {
+                                *tail = rest.to_string();
+                                *content = head.to_string();
                             }
                         }
                     }
                 }
+            }
 
-                if let Ok(mut c_guard) = ctx_chunk_handle.lock() {
-                    for plugin in plugins_for_chunk.iter().rev() {
-                        if let Err(e) = plugin.post_stream_chunk(&mut chunk, &mut c_guard) {
-                            warn!(plugin = plugin.name(), error = %e, "Post-stream-chunk error");
-                        }
+            if let Ok(mut c_guard) = ctx_chunk_handle.lock() {
+                for plugin in plugins_for_chunk.iter().rev() {
+                    if let Err(e) = plugin.post_stream_chunk(&mut chunk, &mut c_guard) {
+                        warn!(plugin = plugin.name(), error = %e, "Post-stream-chunk error");
                     }
                 }
-
-                if let Ok(mut guard) = acc.lock() {
-                    guard.push(chunk.clone());
-                }
-                Ok(chunk)
             }
-            Err(e) => Err(e),
+
+            if let Ok(mut guard) = acc.lock() {
+                guard.push(chunk.clone());
+            }
+            Ok(chunk)
         }
+        Err(e) => Err(e),
     });
 
     let plugins_for_done = plugins.clone();
@@ -1235,10 +1247,7 @@ fn wrap_stream_with_post_hooks(
                 usage: stream_usage,
             });
 
-            let mut final_ctx = ctx_for_chunk
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or(ctx);
+            let mut final_ctx = ctx_for_chunk.lock().map(|g| g.clone()).unwrap_or(ctx);
             for plugin in plugins_for_done.iter().rev() {
                 if let Err(e) = plugin
                     .post_hook(&request_for_done, &mut response, &mut final_ctx)
@@ -1394,16 +1403,29 @@ mod tests {
 
         let log = Arc::new(Mutex::new(Vec::new()));
         let plugins: Vec<Arc<dyn LlmPlugin>> = vec![
-            Arc::new(PriorityPlugin { name: "otel", prio: 100, log: log.clone() }),
-            Arc::new(PriorityPlugin { name: "guardrails", prio: -50, log: log.clone() }),
-            Arc::new(PriorityPlugin { name: "cache", prio: 10, log: log.clone() }),
+            Arc::new(PriorityPlugin {
+                name: "otel",
+                prio: 100,
+                log: log.clone(),
+            }),
+            Arc::new(PriorityPlugin {
+                name: "guardrails",
+                prio: -50,
+                log: log.clone(),
+            }),
+            Arc::new(PriorityPlugin {
+                name: "cache",
+                prio: 10,
+                log: log.clone(),
+            }),
         ];
         let orch = InferenceOrchestrator::new(vec![], plugins);
-        let mut req = PylosRequest::ChatCompletion(pylos_core::domain::openai::ChatCompletionRequest {
-            model: "gpt-4o".into(),
-            messages: vec![],
-            ..Default::default()
-        });
+        let mut req =
+            PylosRequest::ChatCompletion(pylos_core::domain::openai::ChatCompletionRequest {
+                model: "gpt-4o".into(),
+                messages: vec![],
+                ..Default::default()
+            });
         let mut ctx = RequestContext::default();
         for p in &orch.plugins {
             let _ = p.pre_hook(&mut req, &mut ctx).await;
@@ -1507,7 +1529,11 @@ mod tests {
             .collect();
 
         assert_eq!(full_text, "Contact alice@example.com now.");
-        let u = captured_usage.lock().unwrap().clone().expect("Usage should be forwarded to post_hook");
+        let u = captured_usage
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("Usage should be forwarded to post_hook");
         assert_eq!(u.total_tokens, 15);
     }
 
@@ -1586,7 +1612,10 @@ mod tests {
             messages: vec![],
             ..Default::default()
         });
-        let err = orch.complete(req, RequestContext::default()).await.unwrap_err();
+        let err = orch
+            .complete(req, RequestContext::default())
+            .await
+            .unwrap_err();
         assert!(matches!(err, PylosError::ServiceUnavailable(_)));
     }
 

@@ -147,8 +147,8 @@ impl VirtualKeyStore {
             format!("{:x}", hasher.finalize())
         };
 
-        let provider_configs_val = serde_json::to_value(&vk.provider_configs)
-            .unwrap_or(serde_json::Value::Array(vec![]));
+        let provider_configs_val =
+            serde_json::to_value(&vk.provider_configs).unwrap_or(serde_json::Value::Array(vec![]));
         let allowed_tools_val = vk
             .allowed_tools
             .as_ref()

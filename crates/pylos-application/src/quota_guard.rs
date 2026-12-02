@@ -155,7 +155,12 @@ impl QuotaGuard {
             low_threshold_bits: AtomicU64::new(20.0_f64.to_bits()),
             shed_count: AtomicU64::new(0),
         };
-        guard.register_accounts("antigravity", vec!["default".to_string()], DEFAULT_SOFT_CAP, DEFAULT_HARD_CAP);
+        guard.register_accounts(
+            "antigravity",
+            vec!["default".to_string()],
+            DEFAULT_SOFT_CAP,
+            DEFAULT_HARD_CAP,
+        );
         guard
     }
 
@@ -322,12 +327,7 @@ mod tests {
     #[test]
     fn test_multi_account_rotation_avoids_soft_cap() {
         let guard = QuotaGuard::new();
-        guard.register_accounts(
-            "antigravity",
-            vec!["acc1".into(), "acc2".into()],
-            2,
-            4,
-        );
+        guard.register_accounts("antigravity", vec!["acc1".into(), "acc2".into()], 2, 4);
 
         let a1 = guard
             .check_and_consume("antigravity", Some("acc1"), RequestPriority::Interactive)
@@ -363,7 +363,10 @@ mod tests {
         let recurring =
             guard.check_and_consume("antigravity", Some("default"), RequestPriority::Recurring);
         assert!(recurring.is_err());
-        assert!(recurring.unwrap_err().to_string().contains("quota_low_shedding"));
+        assert!(recurring
+            .unwrap_err()
+            .to_string()
+            .contains("quota_low_shedding"));
 
         // Interactive still succeeds on the reserved 10%
         let interactive =

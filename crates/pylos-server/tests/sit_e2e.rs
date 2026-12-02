@@ -10,10 +10,6 @@ use tower::ServiceExt;
 use pylos_application::{
     BudgetPlugin, ConfigStore, GuardrailsPlugin, InferenceOrchestrator, McpToolRegistry,
 };
-use pylos_infrastructure::{
-    BudgetStore, LogStore, McpServerStore, ModelCatalog, OrganizationStore, RateLimitStore,
-    SearchToolStore, SystemPromptStore, VirtualKeyStore,
-};
 use pylos_core::domain::config::{
     BudgetConfig, Duration, EnvVar, PluginConfig, PylosConfig, VirtualKeyConfig, VkProviderConfig,
 };
@@ -27,6 +23,10 @@ use pylos_core::domain::request::{
 use pylos_core::domain::traits::{ChunkStream, LlmPlugin, Provider};
 use pylos_core::domain::virtual_key::VirtualKeyRegistry;
 use pylos_core::error::PylosError;
+use pylos_infrastructure::{
+    BudgetStore, LogStore, McpServerStore, ModelCatalog, OrganizationStore, RateLimitStore,
+    SearchToolStore, SystemPromptStore, VirtualKeyStore,
+};
 use pylos_server::metrics::Metrics;
 use pylos_server::routes::create_router;
 use pylos_server::state::{AppState, LogStoreVariant};
@@ -237,7 +237,8 @@ async fn sit_multi_tenant_virtual_key_isolation() {
                 .header("content-type", "application/json")
                 .header("authorization", "Bearer sk-pylos-tenant-a-123")
                 .body(Body::from(
-                    json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]}).to_string(),
+                    json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]})
+                        .to_string(),
                 ))
                 .unwrap(),
         )
@@ -369,7 +370,8 @@ async fn sit_budget_enforcement() {
                 .header("content-type", "application/json")
                 .header("authorization", "Bearer sk-pylos-budget-123")
                 .body(Body::from(
-                    json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]}).to_string(),
+                    json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]})
+                        .to_string(),
                 ))
                 .unwrap(),
         )
@@ -405,7 +407,8 @@ async fn sit_provider_fallback_on_failure() {
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]}).to_string(),
+                    json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]})
+                        .to_string(),
                 ))
                 .unwrap(),
         )
@@ -502,5 +505,9 @@ async fn sit_mcp_tools_list_and_ssrf_guard() {
         .await
         .unwrap();
     let txt = String::from_utf8(bytes.to_vec()).unwrap();
-    assert!(txt.to_lowercase().contains("forbidden") || txt.to_lowercase().contains("blocked") || txt.to_lowercase().contains("error"));
+    assert!(
+        txt.to_lowercase().contains("forbidden")
+            || txt.to_lowercase().contains("blocked")
+            || txt.to_lowercase().contains("error")
+    );
 }

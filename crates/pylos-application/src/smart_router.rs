@@ -403,8 +403,20 @@ impl SmartRouterPlugin {
 
         let reasoning_effort = match ctx.reasoning_effort.as_deref() {
             Some("high") => "high",
-            Some("medium") => if escalated { "high" } else { "medium" },
-            Some("low") => if escalated { "medium" } else { "low" },
+            Some("medium") => {
+                if escalated {
+                    "high"
+                } else {
+                    "medium"
+                }
+            }
+            Some("low") => {
+                if escalated {
+                    "medium"
+                } else {
+                    "low"
+                }
+            }
             _ => default_effort,
         };
 
@@ -935,7 +947,10 @@ mod tests {
     async fn test_pre_analyzer_theme_and_reasoning_effort() {
         let plugin = make_plugin();
         let mut req = make_request(
-            vec![(MessageRole::User, "```rust\nfn main() {}\n```\nFix this bug.")],
+            vec![(
+                MessageRole::User,
+                "```rust\nfn main() {}\n```\nFix this bug.",
+            )],
             false,
             false,
         );

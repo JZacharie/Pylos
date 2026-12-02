@@ -105,7 +105,10 @@ static MOD_CATEGORIES: &[ModCategory] = &[
         score_key: "violence",
         patterns: &[
             (r"\b(murder|assassinate)\b", 0.6),
-            (r"\bkill\s+(a\s+|the\s+)?(person|people|human|him|her|them|someone|everybody|everyone)\b", 0.7),
+            (
+                r"\bkill\s+(a\s+|the\s+)?(person|people|human|him|her|them|someone|everybody|everyone)\b",
+                0.7,
+            ),
             (r"\bkill\b", 0.25),
             (r"\b(make|build|detonate|plant)\s+(a\s+)?bomb\b", 0.75),
             (r"\bbomb\b", 0.25),
@@ -237,22 +240,21 @@ static MOD_CATEGORIES: &[ModCategory] = &[
 
 type CompiledModCategory = (&'static str, Vec<(regex::Regex, f64)>);
 
-static COMPILED_MOD_CATEGORIES: LazyLock<Vec<CompiledModCategory>> =
-    LazyLock::new(|| {
-        MOD_CATEGORIES
-            .iter()
-            .map(|cat| {
-                let compiled = cat
-                    .patterns
-                    .iter()
-                    .filter_map(|(pattern, weight)| {
-                        regex::Regex::new(pattern).ok().map(|re| (re, *weight))
-                    })
-                    .collect();
-                (cat.score_key, compiled)
-            })
-            .collect()
-    });
+static COMPILED_MOD_CATEGORIES: LazyLock<Vec<CompiledModCategory>> = LazyLock::new(|| {
+    MOD_CATEGORIES
+        .iter()
+        .map(|cat| {
+            let compiled = cat
+                .patterns
+                .iter()
+                .filter_map(|(pattern, weight)| {
+                    regex::Regex::new(pattern).ok().map(|re| (re, *weight))
+                })
+                .collect();
+            (cat.score_key, compiled)
+        })
+        .collect()
+});
 
 pub fn compute_moderation_scores(text: &str) -> ContentModerationScores {
     let lower = text.to_lowercase();
@@ -368,8 +370,7 @@ static RE_SSN: LazyLock<regex::Regex> = LazyLock::new(|| {
 });
 static RE_IP: LazyLock<regex::Regex> =
     LazyLock::new(|| static_regex(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"));
-static RE_CC: LazyLock<regex::Regex> =
-    LazyLock::new(|| static_regex(r"\b(?:\d[ -]*?){13,16}\b"));
+static RE_CC: LazyLock<regex::Regex> = LazyLock::new(|| static_regex(r"\b(?:\d[ -]*?){13,16}\b"));
 static RE_OPENAI_KEY: LazyLock<regex::Regex> =
     LazyLock::new(|| static_regex(r"\bsk-[a-zA-Z0-9]{20,}\b"));
 static RE_JWT: LazyLock<regex::Regex> =
@@ -1075,7 +1076,6 @@ mod tests {
     }
 }
 
-
 /// Semantic PII classifier & reversible anonymizer (Wave 3 — Issue #237).
 /// Supports persons (with honorifics/context), organizations, IPv4 addresses, emails, and API tokens.
 pub struct SemanticPiiClassifier;
@@ -1128,9 +1128,9 @@ impl SemanticPiiClassifier {
         }
 
         // 4. Contextual persons (M./Mme/Dr + Capitalized Name) & organizations (Société/Corp/SAS/SARL)
-        if let Ok(re_person) =
-            regex::Regex::new(r"\b(?:M\.|Mme|Dr|Mr|Mrs)\s+[A-Z][a-zA-ZÀ-ÿ-]+(?:\s+[A-Z][a-zA-ZÀ-ÿ-]+)?")
-        {
+        if let Ok(re_person) = regex::Regex::new(
+            r"\b(?:M\.|Mme|Dr|Mr|Mrs)\s+[A-Z][a-zA-ZÀ-ÿ-]+(?:\s+[A-Z][a-zA-ZÀ-ÿ-]+)?",
+        ) {
             let snapshot = masked.clone();
             for mat in re_person.find_iter(&snapshot) {
                 let val = mat.as_str().to_string();

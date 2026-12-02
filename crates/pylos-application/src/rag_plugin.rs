@@ -737,7 +737,8 @@ impl LlmPlugin for RagPlugin {
                     .collect();
                 let reranked = rerank_citations(&user_query, citations, 3);
                 if let Ok(json) = serde_json::to_string(&reranked) {
-                    ctx.headers.insert("x-pylos-rag-citations".to_string(), json);
+                    ctx.headers
+                        .insert("x-pylos-rag-citations".to_string(), json);
                 }
             }
             req.model = self.config.pylos_model.clone();
@@ -807,7 +808,11 @@ pub struct RagEvalCase {
 }
 
 /// Rerank hybride (score vectoriel + chevauchement lexical normalisé) et troncature à `top_k` (#138).
-pub fn rerank_citations(query: &str, mut citations: Vec<RagCitation>, top_k: usize) -> Vec<RagCitation> {
+pub fn rerank_citations(
+    query: &str,
+    mut citations: Vec<RagCitation>,
+    top_k: usize,
+) -> Vec<RagCitation> {
     let q_terms: std::collections::HashSet<String> = query
         .split(|c: char| !c.is_alphanumeric())
         .filter(|t| t.len() >= 3)
@@ -830,7 +835,10 @@ fn hybrid_score(c: &RagCitation, q_terms: &std::collections::HashSet<String>) ->
         return c.score;
     }
     let lower = c.excerpt.to_ascii_lowercase();
-    let hits = q_terms.iter().filter(|t| lower.contains(t.as_str())).count();
+    let hits = q_terms
+        .iter()
+        .filter(|t| lower.contains(t.as_str()))
+        .count();
     let lexical_bonus = (hits as f64) / (q_terms.len() as f64) * 0.35;
     c.score + lexical_bonus
 }

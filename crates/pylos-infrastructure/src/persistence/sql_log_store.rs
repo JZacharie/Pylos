@@ -27,7 +27,9 @@ impl SqlLogStore {
         {
             DbPool::open_postgres(database_url, "log_store").await?
         } else {
-            let path = database_url.strip_prefix("sqlite://").unwrap_or(database_url);
+            let path = database_url
+                .strip_prefix("sqlite://")
+                .unwrap_or(database_url);
             DbPool::open_sqlite(Path::new(path), "log_store", 4).await?
         };
         let store = Self {

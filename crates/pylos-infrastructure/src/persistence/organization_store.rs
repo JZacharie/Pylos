@@ -226,8 +226,7 @@ impl OrganizationStore {
     }
 
     pub async fn upsert_team(&self, team: &Team) -> Result<(), PylosError> {
-        let tags_val =
-            serde_json::to_value(&team.tags).unwrap_or(serde_json::Value::Array(vec![]));
+        let tags_val = serde_json::to_value(&team.tags).unwrap_or(serde_json::Value::Array(vec![]));
         self.pool
             .execute(
                 r#"INSERT INTO teams (id, organization_id, name, description, is_active, tags, created_at, updated_at)
@@ -489,8 +488,8 @@ impl OrganizationStore {
     pub async fn upsert_tool_policy(&self, tp: &ToolPolicy) -> Result<(), PylosError> {
         let allowed_models =
             serde_json::to_value(&tp.allowed_models).unwrap_or(serde_json::Value::Array(vec![]));
-        let allowed_providers = serde_json::to_value(&tp.allowed_providers)
-            .unwrap_or(serde_json::Value::Array(vec![]));
+        let allowed_providers =
+            serde_json::to_value(&tp.allowed_providers).unwrap_or(serde_json::Value::Array(vec![]));
 
         self.pool
             .execute(

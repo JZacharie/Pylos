@@ -7,10 +7,6 @@ use std::sync::Arc;
 use tower::ServiceExt; // for oneshot
 
 use pylos_application::{ConfigStore, InferenceOrchestrator};
-use pylos_infrastructure::{
-    BudgetStore, LogStore, McpServerStore, ModelCatalog, OrganizationStore, RateLimitStore,
-    SearchToolStore, SystemPromptStore, VirtualKeyStore,
-};
 use pylos_core::domain::openai::{
     ChatCompletionChoice, ChatCompletionMessage, ChatCompletionResponse, MessageRole, Usage,
 };
@@ -20,6 +16,10 @@ use pylos_core::domain::request::{
 };
 use pylos_core::domain::traits::{ChunkStream, Provider};
 use pylos_core::error::PylosError;
+use pylos_infrastructure::{
+    BudgetStore, LogStore, McpServerStore, ModelCatalog, OrganizationStore, RateLimitStore,
+    SearchToolStore, SystemPromptStore, VirtualKeyStore,
+};
 use pylos_server::metrics::Metrics;
 use pylos_server::routes::create_router;
 use pylos_server::state::{AppState, LogStoreVariant};
@@ -148,11 +148,7 @@ async fn test_chat_completions_unary() {
     let budget_store = Arc::new(BudgetStore::in_memory().await.unwrap());
     let rate_limit_store = Arc::new(RateLimitStore::in_memory().await.unwrap());
 
-    let vk_store = Arc::new(
-        VirtualKeyStore::in_memory()
-            .await
-            .unwrap(),
-    );
+    let vk_store = Arc::new(VirtualKeyStore::in_memory().await.unwrap());
 
     let system_prompt_store = Arc::new(SystemPromptStore::in_memory().await.unwrap());
     let state = AppState {
@@ -168,11 +164,7 @@ async fn test_chat_completions_unary() {
         system_prompt_store,
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
-        mcp_server_store: Arc::new(
-            McpServerStore::in_memory()
-                .await
-                .unwrap(),
-        ),
+        mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: std::sync::Arc::new(tokio::sync::RwLock::new(false)),
@@ -236,11 +228,7 @@ async fn test_chat_completions_stream() {
     let budget_store = Arc::new(BudgetStore::in_memory().await.unwrap());
     let rate_limit_store = Arc::new(RateLimitStore::in_memory().await.unwrap());
 
-    let vk_store = Arc::new(
-        VirtualKeyStore::in_memory()
-            .await
-            .unwrap(),
-    );
+    let vk_store = Arc::new(VirtualKeyStore::in_memory().await.unwrap());
 
     let system_prompt_store = Arc::new(SystemPromptStore::in_memory().await.unwrap());
     let state = AppState {
@@ -256,11 +244,7 @@ async fn test_chat_completions_stream() {
         system_prompt_store,
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
-        mcp_server_store: Arc::new(
-            McpServerStore::in_memory()
-                .await
-                .unwrap(),
-        ),
+        mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: std::sync::Arc::new(tokio::sync::RwLock::new(false)),
@@ -332,11 +316,7 @@ async fn test_image_generations() {
     let budget_store = Arc::new(BudgetStore::in_memory().await.unwrap());
     let rate_limit_store = Arc::new(RateLimitStore::in_memory().await.unwrap());
 
-    let vk_store = Arc::new(
-        VirtualKeyStore::in_memory()
-            .await
-            .unwrap(),
-    );
+    let vk_store = Arc::new(VirtualKeyStore::in_memory().await.unwrap());
 
     let system_prompt_store = Arc::new(SystemPromptStore::in_memory().await.unwrap());
     let state = AppState {
@@ -352,11 +332,7 @@ async fn test_image_generations() {
         system_prompt_store,
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
-        mcp_server_store: Arc::new(
-            McpServerStore::in_memory()
-                .await
-                .unwrap(),
-        ),
+        mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: std::sync::Arc::new(tokio::sync::RwLock::new(false)),
@@ -494,11 +470,7 @@ async fn test_a2a_allowed_models_routing() {
     let model_catalog = Arc::new(ModelCatalog::in_memory().await.unwrap());
     let budget_store = Arc::new(BudgetStore::in_memory().await.unwrap());
     let rate_limit_store = Arc::new(RateLimitStore::in_memory().await.unwrap());
-    let vk_store = Arc::new(
-        VirtualKeyStore::in_memory()
-            .await
-            .unwrap(),
-    );
+    let vk_store = Arc::new(VirtualKeyStore::in_memory().await.unwrap());
 
     let system_prompt_store = Arc::new(SystemPromptStore::in_memory().await.unwrap());
     let state = AppState {
@@ -514,11 +486,7 @@ async fn test_a2a_allowed_models_routing() {
         system_prompt_store,
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
-        mcp_server_store: Arc::new(
-            McpServerStore::in_memory()
-                .await
-                .unwrap(),
-        ),
+        mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: std::sync::Arc::new(tokio::sync::RwLock::new(false)),
@@ -693,11 +661,7 @@ async fn test_semantic_caching_flow() {
     let model_catalog = Arc::new(ModelCatalog::in_memory().await.unwrap());
     let budget_store = Arc::new(BudgetStore::in_memory().await.unwrap());
     let rate_limit_store = Arc::new(RateLimitStore::in_memory().await.unwrap());
-    let vk_store = Arc::new(
-        VirtualKeyStore::in_memory()
-            .await
-            .unwrap(),
-    );
+    let vk_store = Arc::new(VirtualKeyStore::in_memory().await.unwrap());
 
     let system_prompt_store = Arc::new(SystemPromptStore::in_memory().await.unwrap());
     let state = AppState {
@@ -713,11 +677,7 @@ async fn test_semantic_caching_flow() {
         system_prompt_store,
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
-        mcp_server_store: Arc::new(
-            McpServerStore::in_memory()
-                .await
-                .unwrap(),
-        ),
+        mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: std::sync::Arc::new(tokio::sync::RwLock::new(false)),
@@ -849,11 +809,7 @@ async fn test_structured_outputs_validation() {
     let model_catalog = Arc::new(ModelCatalog::in_memory().await.unwrap());
     let budget_store = Arc::new(BudgetStore::in_memory().await.unwrap());
     let rate_limit_store = Arc::new(RateLimitStore::in_memory().await.unwrap());
-    let vk_store = Arc::new(
-        VirtualKeyStore::in_memory()
-            .await
-            .unwrap(),
-    );
+    let vk_store = Arc::new(VirtualKeyStore::in_memory().await.unwrap());
 
     let system_prompt_store = Arc::new(SystemPromptStore::in_memory().await.unwrap());
     let state = AppState {
@@ -869,11 +825,7 @@ async fn test_structured_outputs_validation() {
         system_prompt_store,
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
-        mcp_server_store: Arc::new(
-            McpServerStore::in_memory()
-                .await
-                .unwrap(),
-        ),
+        mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: std::sync::Arc::new(tokio::sync::RwLock::new(false)),
@@ -980,11 +932,7 @@ async fn test_inference_queuing_and_timeout() {
     let model_catalog = Arc::new(ModelCatalog::in_memory().await.unwrap());
     let budget_store = Arc::new(BudgetStore::in_memory().await.unwrap());
     let rate_limit_store = Arc::new(RateLimitStore::in_memory().await.unwrap());
-    let vk_store = Arc::new(
-        VirtualKeyStore::in_memory()
-            .await
-            .unwrap(),
-    );
+    let vk_store = Arc::new(VirtualKeyStore::in_memory().await.unwrap());
 
     // Concurrency limit: 1, Max queue size: 1, Queue timeout: 100ms
     let system_prompt_store = Arc::new(SystemPromptStore::in_memory().await.unwrap());
@@ -1001,11 +949,7 @@ async fn test_inference_queuing_and_timeout() {
         system_prompt_store,
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
-        mcp_server_store: Arc::new(
-            McpServerStore::in_memory()
-                .await
-                .unwrap(),
-        ),
+        mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: std::sync::Arc::new(tokio::sync::RwLock::new(false)),
@@ -1137,11 +1081,7 @@ async fn test_virtual_key_cannot_escape_provider_restrictions() {
     let model_catalog = Arc::new(ModelCatalog::in_memory().await.unwrap());
     let budget_store = Arc::new(BudgetStore::in_memory().await.unwrap());
     let rate_limit_store = Arc::new(RateLimitStore::in_memory().await.unwrap());
-    let vk_store = Arc::new(
-        VirtualKeyStore::in_memory()
-            .await
-            .unwrap(),
-    );
+    let vk_store = Arc::new(VirtualKeyStore::in_memory().await.unwrap());
 
     // Virtual Key limitée à custom-default / gpt-4o
     let vk = VirtualKeyConfig {
@@ -1186,11 +1126,7 @@ async fn test_virtual_key_cannot_escape_provider_restrictions() {
         system_prompt_store,
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
-        mcp_server_store: Arc::new(
-            McpServerStore::in_memory()
-                .await
-                .unwrap(),
-        ),
+        mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: std::sync::Arc::new(tokio::sync::RwLock::new(false)),
@@ -1341,11 +1277,7 @@ async fn state_with(
         Some(store) => store,
         None => Arc::new(RateLimitStore::in_memory().await.unwrap()),
     };
-    let vk_store = Arc::new(
-        VirtualKeyStore::in_memory()
-            .await
-            .unwrap(),
-    );
+    let vk_store = Arc::new(VirtualKeyStore::in_memory().await.unwrap());
 
     if let Some(vk) = vk {
         vk_store.upsert_key(&vk).await.unwrap();
@@ -1364,11 +1296,7 @@ async fn state_with(
         system_prompt_store: Arc::new(SystemPromptStore::in_memory().await.unwrap()),
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
-        mcp_server_store: Arc::new(
-            McpServerStore::in_memory()
-                .await
-                .unwrap(),
-        ),
+        mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: std::sync::Arc::new(tokio::sync::RwLock::new(false)),
@@ -1782,19 +1710,11 @@ async fn test_guardrails_blocking_mode_http() {
         model_catalog: Arc::new(ModelCatalog::in_memory().await.unwrap()),
         budget_store: Arc::new(BudgetStore::in_memory().await.unwrap()),
         rate_limit_store: Arc::new(RateLimitStore::in_memory().await.unwrap()),
-        vk_store: Arc::new(
-            VirtualKeyStore::in_memory()
-                .await
-                .unwrap(),
-        ),
+        vk_store: Arc::new(VirtualKeyStore::in_memory().await.unwrap()),
         system_prompt_store: Arc::new(SystemPromptStore::in_memory().await.unwrap()),
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
-        mcp_server_store: Arc::new(
-            McpServerStore::in_memory()
-                .await
-                .unwrap(),
-        ),
+        mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: Arc::new(tokio::sync::RwLock::new(false)),

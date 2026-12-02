@@ -363,8 +363,8 @@ impl ConfigStore {
         state.db_repo = Some(repo.clone());
 
         if let Some((cfg_str, db_ver)) = db_row {
-            let (mut new_cfg, source_ver, migrated) =
-                migrate_config_json(&cfg_str, db_ver).inspect_err(|e| {
+            let (mut new_cfg, source_ver, migrated) = migrate_config_json(&cfg_str, db_ver)
+                .inspect_err(|e| {
                     tracing::error!(error = %e, "Failed to migrate gateway_config from repository");
                 })?;
 
@@ -459,9 +459,8 @@ impl ConfigStore {
             let state = self.state.read().await;
             state.db_repo.clone()
         };
-        let repo = repo.ok_or_else(|| {
-            PylosError::Internal("No config repository configured".into())
-        })?;
+        let repo =
+            repo.ok_or_else(|| PylosError::Internal("No config repository configured".into()))?;
         repo.save_admin_key_hash(hash).await
     }
 

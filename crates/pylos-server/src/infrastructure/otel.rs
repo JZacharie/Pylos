@@ -53,7 +53,10 @@ pub fn setup_otel() -> Option<SdkTracerProvider> {
     let exporter = match http_builder.build() {
         Ok(exp) => exp,
         Err(e) => {
-            eprintln!("[pylos] OpenTelemetry — échec construction exporteur OTLP: {}", e);
+            eprintln!(
+                "[pylos] OpenTelemetry — échec construction exporteur OTLP: {}",
+                e
+            );
             return None;
         }
     };

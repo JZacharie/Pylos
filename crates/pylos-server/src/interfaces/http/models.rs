@@ -7,11 +7,11 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 
-use pylos_core::domain::logging::now_ms;
-use pylos_infrastructure::{ModelHealth, ModelInfo};
 use pylos_core::domain::embedding::EmbeddingRequest;
+use pylos_core::domain::logging::now_ms;
 use pylos_core::domain::openai::{ChatCompletionMessage, ChatCompletionRequest, MessageRole};
 use pylos_core::domain::request::PylosRequest;
+use pylos_infrastructure::{ModelHealth, ModelInfo};
 
 use crate::state::AppState;
 
@@ -617,7 +617,12 @@ pub async fn pull_provider_models(
     } else if provider_name == "gemini" || provider_name == "google" {
         if let Some(api_key) = provider_cfg.keys.first().and_then(|k| k.value.resolve()) {
             let url = "https://generativelanguage.googleapis.com/v1beta/models";
-            if let Ok(resp) = client.get(url).header("x-goog-api-key", api_key).send().await {
+            if let Ok(resp) = client
+                .get(url)
+                .header("x-goog-api-key", api_key)
+                .send()
+                .await
+            {
                 if let Ok(body) = resp.json::<serde_json::Value>().await {
                     if let Some(arr) = body["models"].as_array() {
                         for m in arr {

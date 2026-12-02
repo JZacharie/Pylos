@@ -2,10 +2,10 @@
 // Vérifie que tous les stores s'initialisent et interagissent correctement
 // avec le pool SQLite in-memory.
 
-use pylos_infrastructure::{BudgetStore, ModelCatalog, RateLimitStore, VirtualKeyStore};
 use pylos_core::domain::config::{
     BudgetConfig, Duration, EnvVar, RateLimitConfig, VirtualKeyConfig, VkProviderConfig,
 };
+use pylos_infrastructure::{BudgetStore, ModelCatalog, RateLimitStore, VirtualKeyStore};
 
 async fn setup_stores() -> (BudgetStore, RateLimitStore, VirtualKeyStore, ModelCatalog) {
     let budget = BudgetStore::in_memory().await.expect("budget store");
@@ -246,7 +246,11 @@ async fn test_config_repository_sqlite_roundtrip_and_backup() {
         .await
         .expect("save v2");
 
-    let loaded = repo.load_config_json().await.expect("load v2").expect("some");
+    let loaded = repo
+        .load_config_json()
+        .await
+        .expect("load v2")
+        .expect("some");
     assert_eq!(loaded.1, 2);
 
     repo.save_admin_key_hash("hash-abc")
@@ -298,7 +302,9 @@ async fn verify_log_repo(log_store: &dyn pylos_core::domain::repositories::LogRe
 async fn test_dual_backend_sql_stores_sqlite_and_optional_postgres() {
     use pylos_infrastructure::SqlLogStore;
 
-    let sqlite_store = SqlLogStore::in_memory().await.expect("in_memory SqlLogStore");
+    let sqlite_store = SqlLogStore::in_memory()
+        .await
+        .expect("in_memory SqlLogStore");
     verify_log_repo(&sqlite_store).await;
 
     if let Ok(pg_url) = std::env::var("PYLOS_TEST_POSTGRES_URL") {

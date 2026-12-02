@@ -26,11 +26,7 @@ pub trait BudgetRepository: Send + Sync {
 pub trait RateLimitRepository: Send + Sync {
     async fn check_and_increment_requests(&self, vk_id: &str) -> Result<(), PylosError>;
     async fn record_tokens(&self, vk_id: &str, tokens: i64);
-    async fn upsert_rate_limit(
-        &self,
-        vk_id: &str,
-        rl: &RateLimitConfig,
-    ) -> Result<(), PylosError>;
+    async fn upsert_rate_limit(&self, vk_id: &str, rl: &RateLimitConfig) -> Result<(), PylosError>;
     async fn delete_rate_limit(&self, vk_id: &str) -> Result<(), PylosError>;
 }
 
@@ -184,11 +180,7 @@ impl RateLimitRepository for InMemoryRateLimitRepository {
         }
     }
 
-    async fn upsert_rate_limit(
-        &self,
-        vk_id: &str,
-        rl: &RateLimitConfig,
-    ) -> Result<(), PylosError> {
+    async fn upsert_rate_limit(&self, vk_id: &str, rl: &RateLimitConfig) -> Result<(), PylosError> {
         self.rules
             .write()
             .await
@@ -272,13 +264,7 @@ impl VirtualKeyRepository for InMemoryVirtualKeyRepository {
         let map = self.keys.read().await;
         Ok(map
             .values()
-            .find(|vk| {
-                vk.value
-                    .as_ref()
-                    .and_then(|v| v.resolve())
-                    .as_deref()
-                    == Some(raw_value)
-            })
+            .find(|vk| vk.value.as_ref().and_then(|v| v.resolve()).as_deref() == Some(raw_value))
             .cloned())
     }
 

@@ -124,7 +124,9 @@ fn build_qdrant_collection_url(
     if !valid {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "Invalid collection name. Only alphanumeric, '_' and '-' are allowed." })),
+            Json(
+                json!({ "error": "Invalid collection name. Only alphanumeric, '_' and '-' are allowed." }),
+            ),
         ));
     }
 

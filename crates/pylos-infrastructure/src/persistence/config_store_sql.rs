@@ -17,7 +17,9 @@ impl SqlConfigRepository {
         let pool = if db_url.starts_with("postgres") || db_url.starts_with("postgresql") {
             DbPool::open_postgres(db_url, "config_store")
                 .await
-                .map_err(|e| PylosError::Internal(format!("Failed to connect config Postgres: {}", e)))?
+                .map_err(|e| {
+                    PylosError::Internal(format!("Failed to connect config Postgres: {}", e))
+                })?
         } else {
             let path = db_url
                 .strip_prefix("sqlite://")
@@ -27,7 +29,9 @@ impl SqlConfigRepository {
                 .unwrap_or("");
             DbPool::open_sqlite(Path::new(path), "config_store", 2)
                 .await
-                .map_err(|e| PylosError::Internal(format!("Failed to connect config SQLite: {}", e)))?
+                .map_err(|e| {
+                    PylosError::Internal(format!("Failed to connect config SQLite: {}", e))
+                })?
         };
         let repo = Self { pool };
         repo.ensure_schema().await;

@@ -10,7 +10,19 @@ use pylos_application::structured_output::ValidationMetrics;
 use pylos_application::{CelRouter, CelRoutingContext};
 use pylos_server::routes::create_router;
 use pylos_server::state::AppState;
+use tempfile::tempdir;
 use tower::ServiceExt;
+
+/// Isolated AppState per test: the SQLite stores live in their own temp data dir,
+/// so two tests initialising AppState in parallel cannot race on
+/// `_sqlx_migrations` (code 1555 UNIQUE constraint failed).
+async fn sit_state() -> (AppState, tempfile::TempDir) {
+    let dir = tempdir().expect("create SIT temp data dir");
+    let state = AppState::from_config_with_dir(None, Some(dir.path().to_path_buf()))
+        .await
+        .expect("AppState init for SIT");
+    (state, dir)
+}
 
 #[test]
 fn sit_non_exfiltration_semantic_pii_never_leaks_secrets_or_ips() {
@@ -85,9 +97,7 @@ fn sit_validation_metrics_tracks_non_regression_and_escalations() {
 
 #[tokio::test]
 async fn sit_fleet_status_and_agent_key_provisioning_e2e() {
-    let state = AppState::from_config(None)
-        .await
-        .expect("AppState init for SIT");
+    let (state, _dir) = sit_state().await;
     let app = create_router(state);
 
     // 1. Fleet status endpoint
@@ -135,9 +145,7 @@ async fn sit_fleet_status_and_agent_key_provisioning_e2e() {
 
 #[tokio::test]
 async fn sit_gpu_model_piloting_and_policy_hot_reload() {
-    let state = AppState::from_config(None)
-        .await
-        .expect("AppState init for SIT");
+    let (state, _dir) = sit_state().await;
     let app = create_router(state);
 
     // 1. Read default 2-GPU piloting policy

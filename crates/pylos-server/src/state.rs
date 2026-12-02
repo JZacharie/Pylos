@@ -32,7 +32,12 @@ impl LogStoreVariant {
         }
     }
 
-    pub async fn list(&self, limit: usize, offset: usize, filter: &LogFilter) -> (Vec<LogEntry>, u64) {
+    pub async fn list(
+        &self,
+        limit: usize,
+        offset: usize,
+        filter: &LogFilter,
+    ) -> (Vec<LogEntry>, u64) {
         match self {
             Self::Sqlite(s) => s.list(limit, offset, filter).await,
             Self::Postgres(s) => s.list(limit, offset, filter).await,
@@ -372,7 +377,7 @@ impl AppState {
         plugins.push(Arc::new(pylos_application::CacheAlignerPlugin::new()));
 
         plugins.push(Arc::new(BudgetPlugin::new(
-            Arc::clone(budget_store) as Arc<dyn pylos_core::domain::repositories::BudgetRepository>,
+            Arc::clone(budget_store) as Arc<dyn pylos_core::domain::repositories::BudgetRepository>
         )));
         tracing::info!("Budget plugin enabled");
 
@@ -413,10 +418,8 @@ impl AppState {
         // Toujours enregistre : l'application des quotas ne doit pas dependre d'une
         // heuristique de configuration, et le store persistant est partage entre
         // repliques (contrairement a l'ancien compteur en memoire).
-        plugins.push(Arc::new(RateLimitPlugin::new(
-            Arc::clone(rate_limit_store)
-                as Arc<dyn pylos_core::domain::repositories::RateLimitRepository>,
-        )));
+        plugins.push(Arc::new(RateLimitPlugin::new(Arc::clone(rate_limit_store)
+            as Arc<dyn pylos_core::domain::repositories::RateLimitRepository>)));
         tracing::info!("Rate limit plugin enabled");
 
         for plugin_cfg in &cfg.plugins {

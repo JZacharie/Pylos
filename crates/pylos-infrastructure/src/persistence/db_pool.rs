@@ -2,7 +2,9 @@ use std::path::Path;
 
 use serde::de::DeserializeOwned;
 use sqlx::postgres::{PgArguments, PgPool, PgPoolOptions, PgRow};
-use sqlx::sqlite::{SqliteArguments, SqliteConnectOptions, SqlitePool, SqlitePoolOptions, SqliteRow};
+use sqlx::sqlite::{
+    SqliteArguments, SqliteConnectOptions, SqlitePool, SqlitePoolOptions, SqliteRow,
+};
 use sqlx::{Arguments, Row};
 use tracing::info;
 
@@ -103,11 +105,12 @@ impl DbRow {
     pub fn get_opt_i64(&self, col: &str) -> Option<i64> {
         match self {
             Self::Sqlite(r) => r.try_get(col).ok().flatten(),
-            Self::Postgres(r) => r
-                .try_get::<Option<i64>, _>(col)
-                .ok()
-                .flatten()
-                .or_else(|| r.try_get::<Option<i32>, _>(col).ok().flatten().map(i64::from)),
+            Self::Postgres(r) => r.try_get::<Option<i64>, _>(col).ok().flatten().or_else(|| {
+                r.try_get::<Option<i32>, _>(col)
+                    .ok()
+                    .flatten()
+                    .map(i64::from)
+            }),
         }
     }
 
@@ -372,12 +375,16 @@ impl<'a> DbTx<'a> {
         match self {
             Self::Sqlite(tx) => {
                 let args = bind_sqlite(&params);
-                let row = sqlx::query_with(sql, args).fetch_optional(&mut **tx).await?;
+                let row = sqlx::query_with(sql, args)
+                    .fetch_optional(&mut **tx)
+                    .await?;
                 Ok(row.map(DbRow::Sqlite))
             }
             Self::Postgres(tx) => {
                 let args = bind_pg(&params);
-                let row = sqlx::query_with(sql, args).fetch_optional(&mut **tx).await?;
+                let row = sqlx::query_with(sql, args)
+                    .fetch_optional(&mut **tx)
+                    .await?;
                 Ok(row.map(DbRow::Postgres))
             }
         }

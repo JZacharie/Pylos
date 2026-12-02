@@ -253,11 +253,7 @@ impl RateLimitRepository for RateLimitStore {
         self.record_tokens(vk_id, tokens).await
     }
 
-    async fn upsert_rate_limit(
-        &self,
-        vk_id: &str,
-        rl: &RateLimitConfig,
-    ) -> Result<(), PylosError> {
+    async fn upsert_rate_limit(&self, vk_id: &str, rl: &RateLimitConfig) -> Result<(), PylosError> {
         self.upsert_rate_limit(vk_id, rl)
             .await
             .map_err(|e| PylosError::Internal(format!("Rate limit upsert failed: {}", e)))
@@ -315,7 +311,10 @@ mod tests {
 
         assert!(store.check_and_increment_requests("vk-rl-1").await.is_ok());
         assert!(store.check_and_increment_requests("vk-rl-1").await.is_ok());
-        let err = store.check_and_increment_requests("vk-rl-1").await.unwrap_err();
+        let err = store
+            .check_and_increment_requests("vk-rl-1")
+            .await
+            .unwrap_err();
         assert!(matches!(err, PylosError::RateLimitExceeded(_)));
     }
 }

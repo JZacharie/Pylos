@@ -430,16 +430,17 @@ impl ProviderKind {
                 embeddings: true,
                 images: false,
             },
-            ProviderKind::Groq | ProviderKind::Fireworks | ProviderKind::XAI | ProviderKind::Antigravity => {
-                ProviderCapabilities {
-                    chat: true,
-                    streaming: true,
-                    tools: true,
-                    vision: true,
-                    embeddings: false,
-                    images: false,
-                }
-            }
+            ProviderKind::Groq
+            | ProviderKind::Fireworks
+            | ProviderKind::XAI
+            | ProviderKind::Antigravity => ProviderCapabilities {
+                chat: true,
+                streaming: true,
+                tools: true,
+                vision: true,
+                embeddings: false,
+                images: false,
+            },
             ProviderKind::DeepSeek | ProviderKind::Nebius | ProviderKind::Lemonade => {
                 ProviderCapabilities {
                     chat: true,

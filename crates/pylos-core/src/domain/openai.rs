@@ -147,7 +147,9 @@ pub fn sanitize_reasoning_boundaries(messages: &mut [ChatCompletionMessage]) -> 
             cleaned += 1;
         }
         if let Some(content) = msg.content.as_mut() {
-            if let (Some(start), Some(end)) = (content.find("<thought>"), content.find("</thought>")) {
+            if let (Some(start), Some(end)) =
+                (content.find("<thought>"), content.find("</thought>"))
+            {
                 if end >= start {
                     let after = &content[end + "</thought>".len()..];
                     *content = format!("{}{}", &content[..start], after).trim().to_string();

@@ -249,7 +249,12 @@ impl ProviderAvailabilityService {
         entry.cooldown_until = None;
     }
 
-    pub fn mark_unavailable(&self, provider: &str, reason: impl Into<String>, cooldown_secs: Option<u64>) {
+    pub fn mark_unavailable(
+        &self,
+        provider: &str,
+        reason: impl Into<String>,
+        cooldown_secs: Option<u64>,
+    ) {
         let mut guard = self.states.lock().unwrap_or_else(|e| e.into_inner());
         let entry = guard
             .entry(provider.to_string())
@@ -375,8 +380,8 @@ impl ProviderAvailabilityService {
             || lower.contains("rate limit");
 
         if is_rate_limit {
-            let cooldown = Self::extract_retry_after_secs(&lower)
-                .unwrap_or(DEFAULT_SATURATION_COOLDOWN_SECS);
+            let cooldown =
+                Self::extract_retry_after_secs(&lower).unwrap_or(DEFAULT_SATURATION_COOLDOWN_SECS);
             entry.status = AvailabilityStatus::Saturated;
             entry.reason = Some(format!("Rate limit / quota saturated: {}", msg));
             entry.cooldown_until = Some(Instant::now() + Duration::from_secs(cooldown));
@@ -476,13 +481,19 @@ mod tests {
 
         svc.record_success("anthropic");
         assert!(svc.is_selectable("anthropic"));
-        assert_eq!(svc.snapshot("anthropic").status, AvailabilityStatus::Available);
+        assert_eq!(
+            svc.snapshot("anthropic").status,
+            AvailabilityStatus::Available
+        );
     }
 
     #[test]
     fn test_rate_limit_marks_saturated() {
         let svc = ProviderAvailabilityService::new();
-        svc.record_error("gemini", &PylosError::RateLimitExceeded("429 RESOURCE_EXHAUSTED".into()));
+        svc.record_error(
+            "gemini",
+            &PylosError::RateLimitExceeded("429 RESOURCE_EXHAUSTED".into()),
+        );
         assert!(!svc.is_selectable("gemini"));
         assert_eq!(svc.snapshot("gemini").status, AvailabilityStatus::Saturated);
     }

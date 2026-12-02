@@ -298,7 +298,6 @@ impl LlmPlugin for StructuredOutputPlugin {
     }
 }
 
-
 /// Metrics for JSON Schema validation & correction retries (Wave 3 — Issue #239).
 #[derive(Debug, Default)]
 pub struct ValidationMetrics {

@@ -51,9 +51,11 @@ impl LlmPlugin for RateLimitPlugin {
         };
 
         let tokens = match response {
-            PylosResponse::ChatCompletion(r) => {
-                r.usage.as_ref().map(|u| i64::from(u.total_tokens)).unwrap_or(0)
-            }
+            PylosResponse::ChatCompletion(r) => r
+                .usage
+                .as_ref()
+                .map(|u| i64::from(u.total_tokens))
+                .unwrap_or(0),
             PylosResponse::Embedding(r) => i64::from(r.usage.prompt_tokens),
             _ => 0,
         };
