@@ -189,6 +189,7 @@ async fn test_chat_completions_unary() {
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from(
                     json!({
                         "model": "gpt-4o",
@@ -269,6 +270,7 @@ async fn test_chat_completions_stream() {
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from(
                     json!({
                         "model": "gpt-4o",
@@ -357,6 +359,7 @@ async fn test_image_generations() {
                 .method("POST")
                 .uri("/v1/images/generations")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from(
                     json!({
                         "prompt": "a futuristic city",
@@ -511,6 +514,7 @@ async fn test_a2a_allowed_models_routing() {
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from(
                     json!({
                         "model": "mnemosyne-search",
@@ -537,6 +541,7 @@ async fn test_a2a_allowed_models_routing() {
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from(
                     json!({
                         "model": "gpt-4o",
@@ -702,6 +707,7 @@ async fn test_semantic_caching_flow() {
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from(
                     json!({
                         "model": "gpt-4o",
@@ -733,6 +739,7 @@ async fn test_semantic_caching_flow() {
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from(
                     json!({
                         "model": "gpt-4o",
@@ -849,6 +856,7 @@ async fn test_structured_outputs_validation() {
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from(
                     json!({
                         "model": "gpt-4o",
@@ -974,6 +982,7 @@ async fn test_inference_queuing_and_timeout() {
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from(
                     json!({
                         "model": "gpt-4o",
@@ -998,6 +1007,7 @@ async fn test_inference_queuing_and_timeout() {
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from(
                     json!({
                         "model": "gpt-4o",
@@ -1021,6 +1031,7 @@ async fn test_inference_queuing_and_timeout() {
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from(
                     json!({
                         "model": "gpt-4o",
@@ -1207,13 +1218,30 @@ async fn test_virtual_key_cannot_escape_provider_restrictions() {
         "Default Provider Response"
     );
 
-    // 4. Sans Virtual Key, le forçage reste possible (mode non gouverné)
+    // 4. Sans Virtual Key, l'inférence est bloquée (401 Unauthorized)
+    let resp_unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .header("x-pylos-force-provider", "custom-forbidden")
+                .body(payload())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // 5. Avec clé admin, le forçage reste possible
     let resp = app
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .header("x-pylos-force-provider", "custom-forbidden")
                 .body(payload())
                 .unwrap(),
@@ -1344,6 +1372,7 @@ async fn test_fallback_on_retriable_provider_error() {
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from(
                     json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "Hi"}]})
                         .to_string(),
@@ -1738,6 +1767,7 @@ async fn test_guardrails_blocking_mode_http() {
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from(
                     json!({
                         "model": "gpt-4o",
@@ -1766,6 +1796,7 @@ async fn test_guardrails_blocking_mode_http() {
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from(
                     json!({
                         "model": "gpt-4o",
@@ -1789,6 +1820,7 @@ async fn test_guardrails_blocking_mode_http() {
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from(
                     json!({
                         "model": "gpt-4o",
@@ -1855,6 +1887,7 @@ async fn test_malformed_inputs_do_not_panic_server() {
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from("{not-valid-json"))
                 .unwrap(),
         )
@@ -1870,6 +1903,7 @@ async fn test_malformed_inputs_do_not_panic_server() {
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from("{}"))
                 .unwrap(),
         )
@@ -1884,6 +1918,7 @@ async fn test_malformed_inputs_do_not_panic_server() {
                 .method("POST")
                 .uri("/v1/embeddings")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from("{\"model\": 12345}"))
                 .unwrap(),
         )

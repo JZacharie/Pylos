@@ -45,7 +45,7 @@ Controls the HTTP network interface, logging, database connections, and request 
 | `log_retention_days` | integer | `365` | Logs retention threshold. |
 | `max_request_body_size_mb` | integer | `100` | Max request payload size. |
 | `allowed_origins` | string[] | `["*"]` | Allowed CORS origins. |
-| `enforce_auth_on_inference` | boolean | `false` | Require valid authentication header even for public endpoints. |
+| `enforce_auth_on_inference` | boolean | `true` | Require valid Virtual Key (`Authorization: Bearer sk-pylos-*`) on inference endpoints. |
 | `log_db_path` | string | *None* | Path to local SQLite file for logs. If omitted, uses in-memory logs (up to 10k items). |
 | `database_url` | string/EnvRef | *None* | PostgreSQL connection string (e.g. `env.DATABASE_URL`). If defined, PostgreSQL replaces local SQLite files. |
 | `queuing` | object | See below | Concurrency and queue timeout policies. |

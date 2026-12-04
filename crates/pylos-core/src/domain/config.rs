@@ -184,7 +184,7 @@ pub struct ServerConfig {
     pub allowed_origins: Vec<String>,
 
     /// Auth obligatoire sur les endpoints d'inférence
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub enforce_auth_on_inference: bool,
 
     /// Chemin vers la base SQLite pour la persistance des logs
@@ -268,7 +268,7 @@ impl Default for ServerConfig {
             log_retention_days: 365,
             max_request_body_size_mb: 100,
             allowed_origins: vec!["*".into()],
-            enforce_auth_on_inference: false,
+            enforce_auth_on_inference: true,
             log_db_path: None,
             database_url: None,
             queuing: QueuingConfig::default(),

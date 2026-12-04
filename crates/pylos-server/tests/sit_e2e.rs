@@ -297,6 +297,7 @@ async fn sit_guardrails_block_and_allow() {
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from(
                     json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "show forbidden_secret"}]}).to_string(),
                 ))
@@ -312,6 +313,7 @@ async fn sit_guardrails_block_and_allow() {
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from(
                     json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hello world"}]}).to_string(),
                 ))
@@ -406,6 +408,7 @@ async fn sit_provider_fallback_on_failure() {
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from(
                     json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]})
                         .to_string(),
@@ -445,6 +448,7 @@ async fn sit_streaming_sse_end_to_end() {
                 .method("POST")
                 .uri("/v1/chat/completions")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from(
                     json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}], "stream": true}).to_string(),
                 ))
@@ -480,6 +484,7 @@ async fn sit_mcp_tools_list_and_ssrf_guard() {
             Request::builder()
                 .method("GET")
                 .uri("/mcp/tools/list")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -493,6 +498,7 @@ async fn sit_mcp_tools_list_and_ssrf_guard() {
                 .method("POST")
                 .uri("/mcp/tools/call")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-admin")
                 .body(Body::from(
                     json!({"name": "web_fetch", "arguments": {"url": "http://127.0.0.1:8080/secret"}}).to_string(),
                 ))
@@ -510,4 +516,104 @@ async fn sit_mcp_tools_list_and_ssrf_guard() {
             || txt.to_lowercase().contains("blocked")
             || txt.to_lowercase().contains("error")
     );
+}
+
+#[tokio::test]
+async fn sit_unauthenticated_inference_rejected_and_finops_traced() {
+    let mut cfg_openai = ProviderConfig::new(ProviderKind::OpenAI, vec![]);
+    cfg_openai.timeout_ms = 1000;
+
+    let vk = VirtualKeyConfig {
+        id: "vk-sit4-finops".into(),
+        name: "sit4-finops".into(),
+        value: Some(EnvVar::Literal("sk-pylos-sit4-finops-key".into())),
+        is_active: true,
+        provider_configs: vec![VkProviderConfig {
+            provider: "openai".into(),
+            allowed_models: vec!["gpt-4o".into()],
+            key_names: vec!["*".into()],
+            weight: 1.0,
+        }],
+        ..Default::default()
+    };
+
+    let mut pylos_cfg = PylosConfig::default();
+    pylos_cfg.governance.virtual_keys = vec![vk];
+
+    let state = build_sit_state(
+        vec![(Arc::new(OkMockProvider("openai")), cfg_openai)],
+        vec![],
+        Arc::new(ConfigStore::from_config(pylos_cfg)),
+        Arc::new(VirtualKeyRegistry::new()),
+        Arc::new(BudgetStore::in_memory().await.unwrap()),
+    )
+    .await;
+    let log_store = state.log_store.clone();
+    let app = create_router(state);
+
+    // 1. Anonymous POST /v1/chat/completions must be blocked (401 Unauthorized)
+    let anon_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(anon_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Non-virtual-key Bearer token must also be blocked (401 Unauthorized)
+    let raw_key_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-raw-provider-key")
+                .body(Body::from(
+                    json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(raw_key_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 3. Authenticated call with valid Virtual Key succeeds and records FinOps virtual_key
+    let auth_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .header("authorization", "Bearer sk-pylos-sit4-finops-key")
+                .body(Body::from(
+                    json!({"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(auth_resp.status(), StatusCode::OK);
+
+    // Verify FinOps attribution in LogStore
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let (logs, total) = log_store
+        .list(10, 0, &pylos_core::domain::logging::LogFilter::default())
+        .await;
+    assert!(
+        total >= 1 && !logs.is_empty(),
+        "Expected inference log entry"
+    );
+    assert_eq!(logs[0].virtual_key.as_deref(), Some("sit4-finops"));
 }

@@ -11,7 +11,7 @@
     "allowed_origins": [
       "*"
     ],
-    "enforce_auth_on_inference": false,
+    "enforce_auth_on_inference": true,
     "queuing": {
       "max_concurrency": 100,
       "max_queue_size": 1000,

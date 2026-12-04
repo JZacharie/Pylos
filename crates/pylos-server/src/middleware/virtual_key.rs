@@ -46,12 +46,12 @@ fn expired_response() -> axum::response::Response {
 /// Middleware Axum de vérification des Virtual Keys
 ///
 /// Si le header Authorization est présent avec un sk-pylos-* :
-///   - Vérifie la clé dans le registre
-///   - Vérifie le rate limit
-///   - Enrichit le contexte de la requête
+///   - Vérifie la clé dans le registre / la base / la config statique
+///   - Enrichit le contexte de la requête avec `VirtualKeyInfo`
 ///
-/// Si le header est absent ou est une clé provider directe (pas sk-pylos-*),
-/// on laisse passer (mode non-gouverné)
+/// Si le header est absent ou n'est pas une clé gouvernée (ni admin) :
+///   - Si `server.enforce_auth_on_inference` est `true` (défaut), rejette avec `401 Unauthorized`
+///   - Si `server.enforce_auth_on_inference` est `false`, laisse passer (mode non-gouverné explicite)
 pub async fn virtual_key_middleware(
     State(state): State<AppState>,
     mut req: Request<Body>,
@@ -350,7 +350,21 @@ pub async fn virtual_key_middleware(
             next.run(req).await
         }
         _ => {
-            // No virtual key or direct provider key -> insert None for extractor
+            let cfg = state.config_store.get().await;
+            if cfg.server.enforce_auth_on_inference {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({
+                        "error": {
+                            "message": "Authentication required: provide a valid Virtual Key (Authorization: Bearer sk-pylos-*)",
+                            "type": "governance_error",
+                            "code": 401
+                        }
+                    })),
+                )
+                    .into_response();
+            }
+            // Mode non-gouverné explicitement activé (enforce_auth_on_inference = false)
             req.extensions_mut().insert(None::<VirtualKeyInfo>);
             next.run(req).await
         }
@@ -368,4 +382,152 @@ pub struct VirtualKeyInfo {
     pub provider_configs: Vec<pylos_core::domain::config::VkProviderConfig>,
     pub allowed_tools: Option<Vec<String>>,
     pub denied_tools: Option<Vec<String>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{middleware, routing::post, Router};
+    use pylos_application::{ConfigStore, InferenceOrchestrator, McpToolRegistry};
+    use pylos_core::domain::config::{EnvVar, PylosConfig, VirtualKeyConfig};
+    use pylos_core::domain::virtual_key::VirtualKeyRegistry;
+    use pylos_infrastructure::{
+        BudgetStore, LogStore, McpServerStore, ModelCatalog, OrganizationStore, RateLimitStore,
+        SearchToolStore, SystemPromptStore, VirtualKeyStore,
+    };
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    async fn build_test_state(enforce_auth: bool, virtual_keys: Vec<VirtualKeyConfig>) -> AppState {
+        let mut cfg = PylosConfig::default();
+        cfg.server.enforce_auth_on_inference = enforce_auth;
+        cfg.governance.virtual_keys = virtual_keys;
+
+        AppState {
+            orchestrator: Arc::new(InferenceOrchestrator::new(vec![], vec![])),
+            config_store: Arc::new(ConfigStore::from_config(cfg)),
+            metrics: Arc::new(crate::metrics::Metrics::new()),
+            vk_registry: Arc::new(VirtualKeyRegistry::new()),
+            log_store: crate::state::LogStoreVariant::Sqlite(Arc::new(LogStore::new(None, 1, 10))),
+            model_catalog: Arc::new(ModelCatalog::in_memory().await.unwrap()),
+            budget_store: Arc::new(BudgetStore::in_memory().await.unwrap()),
+            rate_limit_store: Arc::new(RateLimitStore::in_memory().await.unwrap()),
+            vk_store: Arc::new(VirtualKeyStore::in_memory().await.unwrap()),
+            system_prompt_store: Arc::new(SystemPromptStore::in_memory().await.unwrap()),
+            org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
+            search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
+            mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
+            mcp_registry: Arc::new(McpToolRegistry::new()),
+            admin_key_hash: Arc::new(tokio::sync::RwLock::new(None)),
+            setup_required: Arc::new(tokio::sync::RwLock::new(false)),
+            google_client_id: None,
+            google_client_secret: None,
+            google_redirect_uri: None,
+            jwt_secret: "test-jwt-secret".to_string(),
+            allowed_origins: vec!["*".into()],
+            inference_semaphore: Arc::new(tokio::sync::Semaphore::new(10)),
+            max_concurrency: 10,
+            max_queue_size: 100,
+            queue_timeout_ms: 5000,
+        }
+    }
+
+    fn test_app(state: AppState) -> Router {
+        Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(
+                    |axum::Extension(vk): axum::Extension<Option<VirtualKeyInfo>>| async move {
+                        let id = vk.map(|v| v.id).unwrap_or_else(|| "none".to_string());
+                        (StatusCode::OK, id)
+                    },
+                ),
+            )
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                virtual_key_middleware,
+            ))
+            .with_state(state)
+    }
+
+    #[tokio::test]
+    async fn rejects_unauthenticated_when_enforce_auth_enabled() {
+        let state = build_test_state(true, vec![]).await;
+        let app = test_app(state);
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/chat/completions")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+        // Raw provider key (non sk-pylos-*) must also be rejected
+        let raw_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/chat/completions")
+                    .header("authorization", "Bearer sk-openai-raw")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(raw_resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn allows_unauthenticated_when_enforce_auth_explicitly_disabled() {
+        let state = build_test_state(false, vec![]).await;
+        let app = test_app(state);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/chat/completions")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(bytes, "none");
+    }
+
+    #[tokio::test]
+    async fn allows_valid_virtual_key_when_enforce_auth_enabled() {
+        let vk = VirtualKeyConfig {
+            id: "vk-unit-1".into(),
+            name: "unit-1".into(),
+            value: Some(EnvVar::Literal("sk-pylos-unit-secret".into())),
+            is_active: true,
+            ..Default::default()
+        };
+        let state = build_test_state(true, vec![vk]).await;
+        let app = test_app(state);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/chat/completions")
+                    .header("authorization", "Bearer sk-pylos-unit-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(bytes, "vk-unit-1");
+    }
 }
