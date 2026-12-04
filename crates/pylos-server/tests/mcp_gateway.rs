@@ -82,6 +82,7 @@ async fn test_mcp_tools_list_endpoint() {
     let req = Request::builder()
         .uri("/mcp/tools/list")
         .method("GET")
+        .header("authorization", "Bearer sk-pylos-admin")
         .body(Body::empty())
         .unwrap();
 
@@ -112,6 +113,7 @@ async fn test_mcp_tools_call_ssrf_blocked() {
         .uri("/mcp/tools/call")
         .method("POST")
         .header("Content-Type", "application/json")
+        .header("authorization", "Bearer sk-pylos-admin")
         .body(Body::from(serde_json::to_vec(&payload).unwrap()))
         .unwrap();
 
@@ -488,6 +490,7 @@ async fn test_agent_loop_multi_turn_e2e() {
         .uri("/v1/chat/completions")
         .method("POST")
         .header("Content-Type", "application/json")
+        .header("authorization", "Bearer sk-pylos-admin")
         .body(Body::from(payload.to_string()))
         .unwrap();
 

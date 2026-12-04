@@ -40,7 +40,7 @@ Ce document décrit tous les champs acceptés dans le fichier de configuration `
   "log_retention_days": 365,
   "max_request_body_size_mb": 100,
   "allowed_origins": ["*"],
-  "enforce_auth_on_inference": false,
+  "enforce_auth_on_inference": true,
   "log_db_path": "./pylos-logs.db",
   "database_url": "env.DATABASE_URL",
   "queuing": {
@@ -61,7 +61,7 @@ Ce document décrit tous les champs acceptés dans le fichier de configuration `
 | `log_retention_days` | number | `365` | Rétention des logs en jours |
 | `max_request_body_size_mb` | number | `100` | Taille max du body HTTP en MB |
 | `allowed_origins` | string[] | `["*"]` | Origins CORS autorisés |
-| `enforce_auth_on_inference` | bool | `false` | Exiger une virtual key sur `/v1/chat/completions` etc. |
+| `enforce_auth_on_inference` | bool | `true` | Exiger une virtual key sur `/v1/chat/completions` etc. |
 | `log_db_path` | string | — | Chemin SQLite pour les logs. Si absent → in-memory |
 | `database_url` | string | — | URL PostgreSQL. Si défini, remplace tous les SQLite. Supporte `"env.VAR"` |
 | `queuing` | object | voir ci-dessous | File d'attente de requêtes |
