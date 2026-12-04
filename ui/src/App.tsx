@@ -10,6 +10,7 @@ import VirtualKeys from './pages/VirtualKeys'
 import ModelCatalog from './pages/ModelCatalog'
 import Guardrails from './pages/Guardrails'
 import GuardrailsMonitor from './pages/GuardrailsMonitor'
+import Pipeline from './pages/Pipeline'
 import Analytics from './pages/Analytics'
 import Teams from './pages/Teams'
 import InternalUsers from './pages/InternalUsers'
@@ -226,6 +227,7 @@ export default function App() {
             <Route path="/agents" element={<Agents />} />
             <Route path="/mcp-servers" element={<McpServers />} />
             <Route path="/guardrails-monitor" element={<GuardrailsMonitor />} />
+            <Route path="/pipeline" element={<Pipeline />} />
             <Route path="/api-reference" element={<ApiReference />} />
             <Route path="/ai-hub" element={<AiHub />} />
             <Route path="/learning-resources" element={<LearningResources />} />

@@ -59,6 +59,13 @@
 | `x-pylos-attempted-tiers` | Req / Resp | Liste CSV des tiers déjà tentés (`flash,mid`). |
 | `x-pylos-attempted-fallbacks` | Réponse | Trace des fallbacks typés (`rate_limit_fallback:openai`). |
 
+### E. `Mnemosyne Pipeline Observability` (`crates/pylos-server/src/interfaces/http/pipeline.rs`, `ui/src/pages/Pipeline.tsx`)
+- **Rôle (#47)** : Proxy admin authentifié et interface de visualisation/correction inspirée de `zparse.io` pour les pipelines d'ingestion Rust de Mnemosyne.
+- **Endpoints** (`management_auth_middleware` requis) :
+  - `GET /api/pipeline/health`, `GET /api/pipeline/runs`, `GET /api/pipeline/runs/{id}`, `GET /api/pipeline/stats`
+  - `POST /api/pipeline/retry`, `POST /api/pipeline/runs/{id}/retry` (idempotent via `Idempotency-Key`, audité via `pylos_admin_audit_events_total` et logs structurés).
+- **Configuration** : `MNEMOSYNE_URL`, `MNEMOSYNE_API_KEY` (optionnel), `MNEMOSYNE_TIMEOUT_SECS` (défaut `15`). Dégradation propre (`503`) si non configuré ou injoignable.
+
 ---
 
 ## 4. Maintenance de la Documentation & ADR

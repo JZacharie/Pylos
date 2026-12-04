@@ -1,6 +1,7 @@
+use crate::interfaces::http::pipeline::MnemosyneClient;
 use crate::interfaces::http::{
     access_control, auth, completions, config, embeddings, guardrails, health, images, inference,
-    logs, metrics, models, section9, vector_stores,
+    logs, metrics, models, pipeline, section9, vector_stores,
 };
 use crate::mcp;
 use crate::mcp_proxy;
@@ -17,7 +18,7 @@ use axum::{
     http::Method,
     middleware,
     routing::{delete, get, post, put},
-    Router,
+    Extension, Router,
 };
 use std::convert::Infallible;
 use tower::service_fn;
@@ -25,6 +26,10 @@ use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
 pub fn create_router(state: AppState) -> Router {
+    create_router_with_mnemosyne(state, MnemosyneClient::from_env())
+}
+
+pub fn create_router_with_mnemosyne(state: AppState, mnemosyne_client: MnemosyneClient) -> Router {
     // Routes d'inférence — protégées par le middleware Virtual Key + Playgroup
     let inference_routes = Router::new()
         .route("/v1/chat/completions", post(inference::chat_completions))
@@ -242,6 +247,16 @@ pub fn create_router(state: AppState) -> Router {
             "/api/mcp-servers/{id}/deactivate",
             post(mcp::deactivate_mcp_server),
         )
+        // Mnemosyne Pipeline Observability routes (#47)
+        .route("/api/pipeline/health", get(pipeline::get_pipeline_health))
+        .route("/api/pipeline/runs", get(pipeline::list_pipeline_runs))
+        .route("/api/pipeline/runs/{id}", get(pipeline::get_pipeline_run))
+        .route("/api/pipeline/stats", get(pipeline::get_pipeline_stats))
+        .route("/api/pipeline/retry", post(pipeline::retry_pipeline_run))
+        .route(
+            "/api/pipeline/runs/{id}/retry",
+            post(pipeline::retry_pipeline_run_by_id),
+        )
         .layer(middleware::from_fn_with_state(
             state.clone(),
             management_auth_middleware,
@@ -319,6 +334,7 @@ pub fn create_router(state: AppState) -> Router {
         .merge(mcp_proxy_routes)
         .merge(setup::setup_router())
         // Middleware global
+        .layer(Extension(mnemosyne_client))
         .layer(TraceLayer::new_for_http())
         .layer(middleware::from_fn(request_id_middleware))
         .layer(build_cors(&state))

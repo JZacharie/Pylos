@@ -50,6 +50,15 @@ pub struct Metrics {
 
     /// Journal d'audit des actions d'administration (#139)
     pub admin_audit_events_total: IntCounterVec,
+
+    /// Requêtes proxy vers le pipeline Mnemosyne (#47)
+    pub pipeline_requests_total: IntCounterVec,
+
+    /// Retries déclenchés sur le pipeline Mnemosyne (#47)
+    pub pipeline_retries_total: IntCounterVec,
+
+    /// Latence des appels vers l'API pipeline Mnemosyne (#47)
+    pub pipeline_request_duration_seconds: HistogramVec,
 }
 
 impl Metrics {
@@ -164,6 +173,31 @@ impl Metrics {
         )
         .expect("Failed to register admin_audit_events_total");
 
+        let pipeline_requests_total = register_int_counter_vec_with_registry!(
+            "pylos_pipeline_requests_total",
+            "Total Mnemosyne pipeline proxy requests by endpoint and outcome",
+            &["endpoint", "outcome"],
+            registry
+        )
+        .expect("Failed to register pipeline_requests_total");
+
+        let pipeline_retries_total = register_int_counter_vec_with_registry!(
+            "pylos_pipeline_retries_total",
+            "Total Mnemosyne pipeline retry requests by outcome",
+            &["outcome"],
+            registry
+        )
+        .expect("Failed to register pipeline_retries_total");
+
+        let pipeline_request_duration_seconds = register_histogram_vec_with_registry!(
+            "pylos_pipeline_request_duration_seconds",
+            "Mnemosyne pipeline upstream request duration in seconds",
+            &["endpoint"],
+            vec![0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 15.0],
+            registry
+        )
+        .expect("Failed to register pipeline_request_duration_seconds");
+
         Self {
             registry: Arc::new(registry),
             inference_requests_total,
@@ -179,6 +213,9 @@ impl Metrics {
             tenant_requests_total,
             inference_cost_usd,
             admin_audit_events_total,
+            pipeline_requests_total,
+            pipeline_retries_total,
+            pipeline_request_duration_seconds,
         }
     }
 
