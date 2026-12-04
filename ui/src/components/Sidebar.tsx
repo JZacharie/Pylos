@@ -34,6 +34,7 @@ import {
   DollarSign,
   Palette,
   ScrollText,
+  Workflow,
 } from 'lucide-react'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -85,6 +86,7 @@ const OBSERVABILITY = [
   { to: '/analytics',              icon: BarChart2,   label: 'Analytics & Usage' },
   { to: '/logs',                   icon: ScrollText,  label: 'Logs' },
   { to: '/guardrails-monitor',     icon: ShieldAlert, label: 'Guardrails Monitor' },
+  { to: '/pipeline',               icon: Workflow,    label: 'Pipeline' },
   { to: '/settings/cost-tracking', icon: DollarSign,  label: 'Cost Tracking' },
 ]
 

@@ -682,3 +682,100 @@ export interface FinOpsRoutingStats {
 export const finopsApi = {
   get: () => api.get<FinOpsRoutingStats>('/v1/routing/finops').then(r => r.data),
 }
+
+// ─── Mnemosyne Pipeline Observability (#47) ──────────────────────────────────
+
+export interface PipelineStepError {
+  step?: string
+  message: string
+  file?: string
+  line?: number
+  stack?: string
+}
+
+export interface PipelineStep {
+  name: string
+  status: string
+  order?: number
+  duration_ms?: number
+  started_at?: string
+  finished_at?: string
+  input?: unknown
+  output?: unknown
+  error_message?: string
+  file?: string
+  retryable?: boolean
+}
+
+export interface PipelineRun {
+  id: string
+  pipeline?: string
+  pipeline_name?: string
+  source?: string
+  status: string
+  file?: string
+  file_path?: string
+  duration_ms?: number
+  created_at?: string
+  updated_at?: string
+  error?: PipelineStepError | null
+  steps?: PipelineStep[]
+}
+
+export interface PipelineRunsResponse {
+  runs: PipelineRun[]
+  total?: number
+}
+
+export interface PipelineStats {
+  total_runs?: number
+  completed_runs?: number
+  failed_runs?: number
+  running_runs?: number
+  pending_runs?: number
+  success_rate?: number
+  avg_duration_ms?: number
+}
+
+export interface PipelineHealth {
+  configured: boolean
+  reachable: boolean
+  status: 'ok' | 'unconfigured' | 'unreachable' | 'degraded'
+  upstream_url?: string
+  upstream_status?: number
+  error?: string
+}
+
+export interface RetryPipelinePayload {
+  run_id: string
+  step?: string
+  reason?: string
+  override_params?: Record<string, unknown>
+}
+
+export interface RetryPipelineResponse {
+  status: string
+  run_id: string
+  step?: string | null
+  attempt?: number
+  message?: string
+}
+
+export const pipelineApi = {
+  health: () =>
+    api.get<PipelineHealth>('/api/pipeline/health').then(r => r.data),
+  runs: (params?: { status?: string; pipeline?: string; search?: string; limit?: number; offset?: number }) =>
+    api.get<PipelineRunsResponse | PipelineRun[]>('/api/pipeline/runs', { params }).then(r =>
+      Array.isArray(r.data) ? { runs: r.data, total: r.data.length } : r.data
+    ),
+  run: (id: string) =>
+    api.get<PipelineRun>(`/api/pipeline/runs/${encodeURIComponent(id)}`).then(r => r.data),
+  stats: () =>
+    api.get<PipelineStats>('/api/pipeline/stats').then(r => r.data),
+  retry: (payload: RetryPipelinePayload, idempotencyKey?: string) => {
+    const key = idempotencyKey || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${payload.run_id}-${Date.now()}`)
+    return api.post<RetryPipelineResponse>('/api/pipeline/retry', payload, {
+      headers: { 'Idempotency-Key': key },
+    }).then(r => r.data)
+  },
+}

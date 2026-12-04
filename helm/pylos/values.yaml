@@ -28,6 +28,10 @@ database:
 qdrant:
   url: "http://qdrant.qdrant.svc:6333"
 
+mnemosyne:
+  url: ""
+  timeoutSecs: 15
+
 backend:
   name: pylos
   # Multi-replica (replicaCount > 1) requires database.enabled=true (PostgreSQL).

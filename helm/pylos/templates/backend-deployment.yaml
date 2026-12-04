@@ -77,6 +77,12 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.backend.existingSecret | default "pylos-secret" }}
                   key: QDRANT_API_KEY
+            {{- if and .Values.mnemosyne .Values.mnemosyne.url }}
+            - name: MNEMOSYNE_URL
+              value: {{ .Values.mnemosyne.url | quote }}
+            - name: MNEMOSYNE_TIMEOUT_SECS
+              value: {{ .Values.mnemosyne.timeoutSecs | default 15 | quote }}
+            {{- end }}
             {{- if .Values.database.enabled }}
             - name: DATABASE_URL
               {{- if .Values.database.url }}
