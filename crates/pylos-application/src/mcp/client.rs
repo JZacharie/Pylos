@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use pylos_core::domain::mcp_server::{
-    McpContentItem, McpTool, McpToolCallResult, McpTransportConfig,
+    McpContentItem, McpTool, McpToolAnnotations, McpToolCallResult, McpTransportConfig,
 };
 use pylos_core::error::PylosError;
 use serde::{Deserialize, Serialize};
@@ -427,11 +427,16 @@ fn parse_tools_list(res: &Value) -> Result<Vec<McpTool>, PylosError> {
             .cloned()
             .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
 
+        let annotations = item
+            .get("annotations")
+            .and_then(|v| serde_json::from_value::<McpToolAnnotations>(v.clone()).ok());
+
         tools.push(McpTool {
             name,
             description,
             input_schema,
             server_id: None,
+            annotations,
         });
     }
 

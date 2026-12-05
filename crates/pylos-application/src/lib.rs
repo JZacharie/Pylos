@@ -24,9 +24,10 @@ pub mod structured_output;
 pub mod use_cases;
 
 pub use mcp::{
-    create_mcp_client, execute_tool_calls_parallel, execute_web_fetch, is_tool_allowed,
-    run_agent_loop, web_fetch_tool_def, AgentLoopConfig, HttpMcpClient, McpClient, McpToolRegistry,
-    StdioMcpClient, StreamToolCallAccumulator, WEB_FETCH_TOOL_NAME,
+    create_mcp_client, emit_mcp_audit_and_span, execute_tool_calls_parallel, execute_web_fetch,
+    hash_tool_args, is_tool_allowed, run_agent_loop, summarize_tool_args, web_fetch_tool_def,
+    AgentLoopConfig, HttpMcpClient, McpClient, McpToolRegistry, PendingApprovalSummary,
+    StdioMcpClient, StreamToolCallAccumulator, ToolRiskOverride, WEB_FETCH_TOOL_NAME,
 };
 
 pub use batching::BatchingPlugin;
@@ -38,7 +39,9 @@ pub use guardrails::GuardrailsPlugin;
 pub use mem0_plugin::Mem0Plugin;
 #[cfg(feature = "memgraph")]
 pub use memory_plugin::MemoryPlugin;
-pub use otel_plugin::{OtelConfig, OtelPlugin};
+pub use otel_plugin::{
+    record_mcp_tool_span, record_section9_audit_span, McpToolSpanRecord, OtelConfig, OtelPlugin,
+};
 pub use prefix_cache::PrefixCachePlugin;
 pub use prompt_registry::PromptRegistryPlugin;
 pub use provider_availability::{

@@ -944,6 +944,9 @@ impl AppState {
         if let Ok(servers) = mcp_server_store.list().await {
             mcp_registry.sync_all(&servers).await;
         }
+        if let Ok(policies) = org_store.list_tool_policies().await {
+            mcp_registry.sync_tool_policies(&policies).await;
+        }
 
         Ok(Self {
             orchestrator,

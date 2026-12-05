@@ -105,6 +105,8 @@ impl OrganizationStore {
                 allowed_providers    TEXT NOT NULL DEFAULT '[]',
                 max_tokens_per_call  INTEGER,
                 max_calls_per_minute INTEGER,
+                risk_level           TEXT,
+                require_approval     INTEGER,
                 is_active            INTEGER NOT NULL DEFAULT 1,
                 created_at           INTEGER NOT NULL,
                 updated_at           INTEGER NOT NULL
@@ -493,8 +495,8 @@ impl OrganizationStore {
 
         self.pool
             .execute(
-                r#"INSERT INTO tool_policies (id, name, description, tool_type, allowed_models, allowed_providers, max_tokens_per_call, max_calls_per_minute, is_active, created_at, updated_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                r#"INSERT INTO tool_policies (id, name, description, tool_type, allowed_models, allowed_providers, max_tokens_per_call, max_calls_per_minute, risk_level, require_approval, is_active, created_at, updated_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
                 ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name,
                     description = excluded.description,
@@ -503,6 +505,8 @@ impl OrganizationStore {
                     allowed_providers = excluded.allowed_providers,
                     max_tokens_per_call = excluded.max_tokens_per_call,
                     max_calls_per_minute = excluded.max_calls_per_minute,
+                    risk_level = excluded.risk_level,
+                    require_approval = excluded.require_approval,
                     is_active = excluded.is_active,
                     updated_at = excluded.updated_at"#,
                 vec![
@@ -514,6 +518,8 @@ impl OrganizationStore {
                     DbValue::Json(allowed_providers),
                     DbValue::OptI64(tp.max_tokens_per_call),
                     DbValue::OptI64(tp.max_calls_per_minute),
+                    DbValue::OptText(tp.risk_level.clone()),
+                    DbValue::OptI64(tp.require_approval.map(|b| if b { 1 } else { 0 })),
                     DbValue::Bool(tp.is_active),
                     DbValue::I64(tp.created_at),
                     DbValue::I64(tp.updated_at),
@@ -640,6 +646,8 @@ fn row_to_tool_policy(row: &DbRow) -> ToolPolicy {
         allowed_providers: row.get_json("allowed_providers").unwrap_or_default(),
         max_tokens_per_call: row.get_opt_i64("max_tokens_per_call"),
         max_calls_per_minute: row.get_opt_i64("max_calls_per_minute"),
+        risk_level: row.get_opt_str("risk_level"),
+        require_approval: row.get_opt_i64("require_approval").map(|v| v != 0),
         is_active: row.get_bool("is_active"),
         created_at: row.get_i64("created_at"),
         updated_at: row.get_i64("updated_at"),

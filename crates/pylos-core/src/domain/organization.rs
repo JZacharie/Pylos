@@ -81,6 +81,10 @@ pub struct ToolPolicy {
     pub allowed_providers: Vec<String>,
     pub max_tokens_per_call: Option<i64>,
     pub max_calls_per_minute: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_approval: Option<bool>,
     pub is_active: bool,
     pub created_at: i64,
     pub updated_at: i64,

@@ -318,11 +318,38 @@ async fn complete_response(
 
     let orchestrator_res = match request {
         PylosRequest::ChatCompletion(chat_req) if execute_tools && chat_req.tools.is_some() => {
-            let (allowed, denied) = match &vk_info {
-                Some(vk) => (vk.allowed_tools.as_deref(), vk.denied_tools.as_deref()),
-                None => (None, None),
+            let (allowed, denied, actor) = match &vk_info {
+                Some(vk) => (
+                    vk.allowed_tools.as_deref(),
+                    vk.denied_tools.as_deref(),
+                    Some(vk.id.clone()),
+                ),
+                None => (None, None, ctx.virtual_key.clone()),
             };
-            let config = pylos_application::mcp::AgentLoopConfig::default();
+            let approval_token = ctx
+                .headers
+                .get("x-approval-token")
+                .or_else(|| ctx.headers.get("X-Approval-Token"))
+                .cloned();
+            let workflow_id = ctx
+                .headers
+                .get("x-workflow-id")
+                .or_else(|| ctx.headers.get("X-Workflow-Id"))
+                .cloned();
+            let bolt_id = ctx
+                .headers
+                .get("x-bolt-id")
+                .or_else(|| ctx.headers.get("X-Bolt-Id"))
+                .cloned();
+            let config = pylos_application::mcp::AgentLoopConfig {
+                hitl_enabled: crate::mcp::hitl_is_enabled(),
+                approval_token,
+                workflow_id,
+                bolt_id,
+                actor,
+                section9_repo: Some(state.section9_store.clone()),
+                ..Default::default()
+            };
             pylos_application::mcp::run_agent_loop(
                 state.orchestrator.clone(),
                 state.mcp_registry.clone(),

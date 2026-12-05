@@ -5,8 +5,10 @@ use tracing::info;
 
 use super::db_pool::{DbPool, DbRow, DbValue};
 use pylos_core::domain::logging::now_ms;
+use pylos_core::domain::mcp_server::ToolRiskLevel;
 use pylos_core::domain::section9::{
-    AgentKeyAllocation, CelRoutingRule, GpuPilotingPolicy, Section9Repository,
+    AgentKeyAllocation, ApprovalStatus, CelRoutingRule, GpuPilotingPolicy, McpAuditEntry,
+    McpAuditFilter, PendingToolApproval, Section9Repository,
 };
 use pylos_core::error::PylosError;
 use pylos_core::{key_decrypt, key_encrypt};
@@ -62,6 +64,48 @@ impl Section9Store {
                 fallback_compact_model    TEXT NOT NULL,
                 auto_gitops_pr            INTEGER NOT NULL DEFAULT 1,
                 updated_at                INTEGER NOT NULL
+            )
+            "#,
+            vec![],
+        )
+        .await?;
+        pool.execute(
+            r#"
+            CREATE TABLE IF NOT EXISTS mcp_tool_approvals (
+                approval_id      TEXT PRIMARY KEY,
+                tool_name        TEXT NOT NULL,
+                risk_level       TEXT NOT NULL,
+                args_hash        TEXT NOT NULL,
+                args_summary     TEXT NOT NULL,
+                actor            TEXT NOT NULL,
+                workflow_id      TEXT,
+                bolt_id          TEXT,
+                status           TEXT NOT NULL,
+                approval_token   TEXT,
+                decided_by       TEXT,
+                decision_reason  TEXT,
+                created_at       INTEGER NOT NULL,
+                updated_at       INTEGER NOT NULL,
+                expires_at       INTEGER NOT NULL
+            )
+            "#,
+            vec![],
+        )
+        .await?;
+        pool.execute(
+            r#"
+            CREATE TABLE IF NOT EXISTS mcp_audit_logs (
+                id           TEXT PRIMARY KEY,
+                actor        TEXT NOT NULL,
+                tool_name    TEXT NOT NULL,
+                args_hash    TEXT NOT NULL,
+                decision     TEXT NOT NULL,
+                approval_id  TEXT,
+                workflow_id  TEXT,
+                bolt_id      TEXT,
+                latency_ms   INTEGER NOT NULL,
+                status       TEXT NOT NULL,
+                created_at   INTEGER NOT NULL
             )
             "#,
             vec![],
@@ -130,6 +174,44 @@ fn row_to_gpu_policy(row: &DbRow) -> GpuPilotingPolicy {
         candidate_upgrade_model: row.get_str("candidate_upgrade_model"),
         fallback_compact_model: row.get_str("fallback_compact_model"),
         auto_gitops_pr: row.get_bool("auto_gitops_pr"),
+    }
+}
+
+fn row_to_tool_approval(row: &DbRow) -> PendingToolApproval {
+    let risk_level =
+        ToolRiskLevel::parse(&row.get_str("risk_level")).unwrap_or(ToolRiskLevel::Mutate);
+    PendingToolApproval {
+        approval_id: row.get_str("approval_id"),
+        tool_name: row.get_str("tool_name"),
+        risk_level,
+        args_hash: row.get_str("args_hash"),
+        args_summary: row.get_str("args_summary"),
+        actor: row.get_str("actor"),
+        workflow_id: row.get_opt_str("workflow_id"),
+        bolt_id: row.get_opt_str("bolt_id"),
+        status: ApprovalStatus::parse(&row.get_str("status")),
+        approval_token: row.get_opt_str("approval_token"),
+        decided_by: row.get_opt_str("decided_by"),
+        decision_reason: row.get_opt_str("decision_reason"),
+        created_at: row.get_i64("created_at"),
+        updated_at: row.get_i64("updated_at"),
+        expires_at: row.get_i64("expires_at"),
+    }
+}
+
+fn row_to_mcp_audit(row: &DbRow) -> McpAuditEntry {
+    McpAuditEntry {
+        id: row.get_str("id"),
+        actor: row.get_str("actor"),
+        tool_name: row.get_str("tool_name"),
+        args_hash: row.get_str("args_hash"),
+        decision: row.get_str("decision"),
+        approval_id: row.get_opt_str("approval_id"),
+        workflow_id: row.get_opt_str("workflow_id"),
+        bolt_id: row.get_opt_str("bolt_id"),
+        latency_ms: row.get_i64("latency_ms").max(0) as u64,
+        status: row.get_str("status"),
+        created_at: row.get_i64("created_at"),
     }
 }
 
@@ -308,5 +390,251 @@ impl Section9Repository for Section9Store {
             .await
             .map_err(|e| PylosError::Internal(format!("Failed to save GPU policy: {e}")))?;
         Ok(())
+    }
+
+    async fn create_tool_approval(&self, approval: &PendingToolApproval) -> Result<(), PylosError> {
+        self.pool
+            .execute(
+                "INSERT INTO mcp_tool_approvals \
+                 (approval_id, tool_name, risk_level, args_hash, args_summary, actor, workflow_id, bolt_id, status, approval_token, decided_by, decision_reason, created_at, updated_at, expires_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+                vec![
+                    DbValue::Text(approval.approval_id.clone()),
+                    DbValue::Text(approval.tool_name.clone()),
+                    DbValue::Text(approval.risk_level.to_string()),
+                    DbValue::Text(approval.args_hash.clone()),
+                    DbValue::Text(approval.args_summary.clone()),
+                    DbValue::Text(approval.actor.clone()),
+                    DbValue::OptText(approval.workflow_id.clone()),
+                    DbValue::OptText(approval.bolt_id.clone()),
+                    DbValue::Text(approval.status.to_string()),
+                    DbValue::OptText(approval.approval_token.clone()),
+                    DbValue::OptText(approval.decided_by.clone()),
+                    DbValue::OptText(approval.decision_reason.clone()),
+                    DbValue::I64(approval.created_at),
+                    DbValue::I64(approval.updated_at),
+                    DbValue::I64(approval.expires_at),
+                ],
+            )
+            .await
+            .map_err(|e| PylosError::Internal(format!("Failed to create tool approval: {e}")))?;
+        Ok(())
+    }
+
+    async fn get_tool_approval(
+        &self,
+        approval_id: &str,
+    ) -> Result<Option<PendingToolApproval>, PylosError> {
+        let row = self
+            .pool
+            .fetch_optional(
+                "SELECT * FROM mcp_tool_approvals WHERE approval_id = $1",
+                vec![DbValue::Text(approval_id.to_string())],
+            )
+            .await
+            .map_err(|e| PylosError::Internal(format!("Failed to get tool approval: {e}")))?;
+        Ok(row.as_ref().map(row_to_tool_approval))
+    }
+
+    async fn list_tool_approvals(
+        &self,
+        status: Option<ApprovalStatus>,
+    ) -> Result<Vec<PendingToolApproval>, PylosError> {
+        let rows = match status {
+            Some(s) => {
+                self.pool
+                    .fetch_all(
+                        "SELECT * FROM mcp_tool_approvals WHERE status = $1 ORDER BY created_at DESC LIMIT 100",
+                        vec![DbValue::Text(s.to_string())],
+                    )
+                    .await
+            }
+            None => {
+                self.pool
+                    .fetch_all(
+                        "SELECT * FROM mcp_tool_approvals ORDER BY created_at DESC LIMIT 100",
+                        vec![],
+                    )
+                    .await
+            }
+        }
+        .map_err(|e| PylosError::Internal(format!("Failed to list tool approvals: {e}")))?;
+        Ok(rows.iter().map(row_to_tool_approval).collect())
+    }
+
+    async fn approve_tool_call(
+        &self,
+        approval_id: &str,
+        approval_token: &str,
+        decided_by: Option<&str>,
+        reason: Option<&str>,
+    ) -> Result<PendingToolApproval, PylosError> {
+        let existing = self
+            .get_tool_approval(approval_id)
+            .await?
+            .ok_or_else(|| PylosError::NotFound(format!("Approval '{approval_id}' not found")))?;
+        if existing.status != ApprovalStatus::Pending {
+            return Err(PylosError::InvalidRequest(format!(
+                "Approval '{approval_id}' is already in status '{}'",
+                existing.status
+            )));
+        }
+        let ts = now_ms();
+        self.pool
+            .execute(
+                "UPDATE mcp_tool_approvals \
+                 SET status = $1, approval_token = $2, decided_by = $3, decision_reason = $4, updated_at = $5 \
+                 WHERE approval_id = $6 AND status = 'pending'",
+                vec![
+                    DbValue::Text(ApprovalStatus::Approved.to_string()),
+                    DbValue::Text(approval_token.to_string()),
+                    DbValue::OptText(decided_by.map(|s| s.to_string())),
+                    DbValue::OptText(reason.map(|s| s.to_string())),
+                    DbValue::I64(ts),
+                    DbValue::Text(approval_id.to_string()),
+                ],
+            )
+            .await
+            .map_err(|e| PylosError::Internal(format!("Failed to approve tool call: {e}")))?;
+        self.get_tool_approval(approval_id)
+            .await?
+            .ok_or_else(|| PylosError::NotFound(format!("Approval '{approval_id}' not found")))
+    }
+
+    async fn reject_tool_call(
+        &self,
+        approval_id: &str,
+        decided_by: Option<&str>,
+        reason: Option<&str>,
+    ) -> Result<PendingToolApproval, PylosError> {
+        let existing = self
+            .get_tool_approval(approval_id)
+            .await?
+            .ok_or_else(|| PylosError::NotFound(format!("Approval '{approval_id}' not found")))?;
+        if existing.status != ApprovalStatus::Pending {
+            return Err(PylosError::InvalidRequest(format!(
+                "Approval '{approval_id}' is already in status '{}'",
+                existing.status
+            )));
+        }
+        let ts = now_ms();
+        self.pool
+            .execute(
+                "UPDATE mcp_tool_approvals \
+                 SET status = $1, decided_by = $2, decision_reason = $3, updated_at = $4 \
+                 WHERE approval_id = $5 AND status = 'pending'",
+                vec![
+                    DbValue::Text(ApprovalStatus::Rejected.to_string()),
+                    DbValue::OptText(decided_by.map(|s| s.to_string())),
+                    DbValue::OptText(reason.map(|s| s.to_string())),
+                    DbValue::I64(ts),
+                    DbValue::Text(approval_id.to_string()),
+                ],
+            )
+            .await
+            .map_err(|e| PylosError::Internal(format!("Failed to reject tool call: {e}")))?;
+        self.get_tool_approval(approval_id)
+            .await?
+            .ok_or_else(|| PylosError::NotFound(format!("Approval '{approval_id}' not found")))
+    }
+
+    async fn consume_approval_token(
+        &self,
+        approval_token: &str,
+        tool_name: &str,
+        args_hash: &str,
+    ) -> Result<Option<PendingToolApproval>, PylosError> {
+        let now = now_ms();
+        let row = self
+            .pool
+            .fetch_optional(
+                "SELECT * FROM mcp_tool_approvals \
+                 WHERE approval_token = $1 AND status = 'approved' AND tool_name = $2 AND args_hash = $3 AND expires_at > $4",
+                vec![
+                    DbValue::Text(approval_token.to_string()),
+                    DbValue::Text(tool_name.to_string()),
+                    DbValue::Text(args_hash.to_string()),
+                    DbValue::I64(now),
+                ],
+            )
+            .await
+            .map_err(|e| PylosError::Internal(format!("Failed to verify approval token: {e}")))?;
+        let Some(r) = row else {
+            return Ok(None);
+        };
+        let mut approval = row_to_tool_approval(&r);
+        let updated = self
+            .pool
+            .execute(
+                "UPDATE mcp_tool_approvals SET status = 'consumed', updated_at = $1 \
+                 WHERE approval_id = $2 AND status = 'approved'",
+                vec![
+                    DbValue::I64(now),
+                    DbValue::Text(approval.approval_id.clone()),
+                ],
+            )
+            .await
+            .map_err(|e| PylosError::Internal(format!("Failed to consume approval token: {e}")))?;
+        if updated == 0 {
+            return Ok(None);
+        }
+        approval.status = ApprovalStatus::Consumed;
+        approval.updated_at = now;
+        Ok(Some(approval))
+    }
+
+    async fn append_mcp_audit(&self, entry: &McpAuditEntry) -> Result<(), PylosError> {
+        self.pool
+            .execute(
+                "INSERT INTO mcp_audit_logs \
+                 (id, actor, tool_name, args_hash, decision, approval_id, workflow_id, bolt_id, latency_ms, status, created_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+                vec![
+                    DbValue::Text(entry.id.clone()),
+                    DbValue::Text(entry.actor.clone()),
+                    DbValue::Text(entry.tool_name.clone()),
+                    DbValue::Text(entry.args_hash.clone()),
+                    DbValue::Text(entry.decision.clone()),
+                    DbValue::OptText(entry.approval_id.clone()),
+                    DbValue::OptText(entry.workflow_id.clone()),
+                    DbValue::OptText(entry.bolt_id.clone()),
+                    DbValue::I64(entry.latency_ms.min(i64::MAX as u64) as i64),
+                    DbValue::Text(entry.status.clone()),
+                    DbValue::I64(entry.created_at),
+                ],
+            )
+            .await
+            .map_err(|e| PylosError::Internal(format!("Failed to append MCP audit entry: {e}")))?;
+        Ok(())
+    }
+
+    async fn list_mcp_audit(
+        &self,
+        filter: &McpAuditFilter,
+    ) -> Result<Vec<McpAuditEntry>, PylosError> {
+        let rows = self
+            .pool
+            .fetch_all(
+                "SELECT * FROM mcp_audit_logs ORDER BY created_at DESC LIMIT 200",
+                vec![],
+            )
+            .await
+            .map_err(|e| PylosError::Internal(format!("Failed to list MCP audit logs: {e}")))?;
+        let mut entries: Vec<_> = rows
+            .iter()
+            .map(row_to_mcp_audit)
+            .filter(|e| {
+                filter.tool_name.as_ref().is_none_or(|t| &e.tool_name == t)
+                    && filter.actor.as_ref().is_none_or(|a| &e.actor == a)
+                    && filter
+                        .workflow_id
+                        .as_ref()
+                        .is_none_or(|w| e.workflow_id.as_ref() == Some(w))
+            })
+            .collect();
+        if let Some(limit) = filter.limit {
+            entries.truncate(limit);
+        }
+        Ok(entries)
     }
 }

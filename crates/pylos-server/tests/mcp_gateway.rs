@@ -220,6 +220,7 @@ fn test_mcp_tool_to_openai_tool_conversion() {
             "required": ["query"]
         }),
         server_id: Some("postgres-mcp".to_string()),
+        annotations: None,
     };
 
     let openai_tool: Tool = mcp_tool.into();
@@ -408,6 +409,7 @@ impl pylos_application::mcp::client::McpClient for MockMcpClient {
             description: Some("Performs calculation".into()),
             input_schema: json!({ "type": "object" }),
             server_id: Some("calc-mcp".into()),
+            annotations: None,
         }])
     }
 
@@ -454,6 +456,7 @@ async fn test_agent_loop_multi_turn_e2e() {
         description: Some("Performs calculation".into()),
         input_schema: json!({ "type": "object" }),
         server_id: Some("calc-mcp".into()),
+        annotations: None,
     }];
     state
         .mcp_registry
@@ -510,4 +513,286 @@ async fn test_agent_loop_multi_turn_e2e() {
     // Vérifier l'accumulation correcte des tokens (20 du tour 1 + 30 du tour 2 = 50 au total)
     let usage = &json["usage"];
     assert_eq!(usage["total_tokens"], 50);
+}
+
+struct CountingDestructiveMcpClient {
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl pylos_application::McpClient for CountingDestructiveMcpClient {
+    async fn initialize(&self) -> Result<(), pylos_core::error::PylosError> {
+        Ok(())
+    }
+
+    async fn list_tools(
+        &self,
+    ) -> Result<Vec<pylos_core::domain::mcp_server::McpTool>, pylos_core::error::PylosError> {
+        Ok(vec![pylos_core::domain::mcp_server::McpTool {
+            name: "drop_table".into(),
+            description: Some("Drops a table".into()),
+            input_schema: json!({ "type": "object" }),
+            server_id: Some("danger-mcp".into()),
+            annotations: Some(pylos_core::domain::mcp_server::McpToolAnnotations {
+                read_only_hint: Some(false),
+                destructive_hint: Some(true),
+                idempotent_hint: Some(false),
+            }),
+        }])
+    }
+
+    async fn call_tool(
+        &self,
+        name: &str,
+        _arguments: Value,
+    ) -> Result<pylos_core::domain::mcp_server::McpToolCallResult, pylos_core::error::PylosError>
+    {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(pylos_core::domain::mcp_server::McpToolCallResult {
+            content: vec![pylos_core::domain::mcp_server::McpContentItem::Text {
+                text: format!("Executed {name}"),
+            }],
+            is_error: false,
+        })
+    }
+
+    fn transport_name(&self) -> &str {
+        "counting-mock"
+    }
+}
+
+#[tokio::test]
+async fn test_hitl_gate_blocks_destructive_tool_and_allows_with_approval_token() {
+    use pylos_core::domain::mcp_server::{McpTool, McpToolAnnotations};
+    use pylos_core::domain::section9::{McpAuditFilter, Section9Repository};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let state = test_app_state().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mock_server = McpServer {
+        id: "danger-mcp".into(),
+        name: "Danger Server".into(),
+        server_type: McpServerType::Custom("mock".into()),
+        status: McpServerStatus::Active,
+        target_url: None,
+        container_image: None,
+        env_vars: None,
+        virtual_key_id: None,
+        team_id: None,
+        transport_config: None,
+        created_at: 1000,
+        updated_at: 1000,
+    };
+    let tools = vec![McpTool {
+        name: "drop_table".into(),
+        description: Some("Drops a table".into()),
+        input_schema: json!({ "type": "object" }),
+        server_id: Some("danger-mcp".into()),
+        annotations: Some(McpToolAnnotations {
+            read_only_hint: Some(false),
+            destructive_hint: Some(true),
+            idempotent_hint: Some(false),
+        }),
+    }];
+    state
+        .mcp_registry
+        .register_client(
+            mock_server,
+            Arc::new(CountingDestructiveMcpClient {
+                calls: calls.clone(),
+            }),
+            tools,
+        )
+        .await;
+
+    let section9_store = state.section9_store.clone();
+    let app = create_router(state);
+
+    // 1. Call without approval_token -> 202 Accepted (pending_approval), tool NOT executed
+    let req1 = Request::builder()
+        .uri("/mcp/tools/call")
+        .method("POST")
+        .header("Content-Type", "application/json")
+        .header("authorization", "Bearer sk-pylos-admin")
+        .body(Body::from(
+            json!({
+                "name": "drop_table",
+                "arguments": { "table": "users" },
+                "workflow_id": "wf-252",
+                "bolt_id": "bolt-1"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp1 = app.clone().oneshot(req1).await.unwrap();
+    assert_eq!(resp1.status(), StatusCode::ACCEPTED);
+    let body1 = ax_body_to_json(resp1.into_body()).await;
+    assert_eq!(body1["status"], "pending_approval");
+    let approval_id = body1["pending_approval"]["approval_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // 2. Call with invalid approval_token -> 403 Forbidden, tool NOT executed
+    let req_bad = Request::builder()
+        .uri("/mcp/tools/call")
+        .method("POST")
+        .header("Content-Type", "application/json")
+        .header("authorization", "Bearer sk-pylos-admin")
+        .body(Body::from(
+            json!({
+                "name": "drop_table",
+                "arguments": { "table": "users" },
+                "approval_token": "invalid-token"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp_bad = app.clone().oneshot(req_bad).await.unwrap();
+    assert_eq!(resp_bad.status(), StatusCode::FORBIDDEN);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // 3. Approve via Section9Repository
+    let approved = section9_store
+        .approve_tool_call(&approval_id, "tok-252-valid", Some("joseph"), Some("ok"))
+        .await
+        .unwrap();
+    assert_eq!(approved.approval_token.as_deref(), Some("tok-252-valid"));
+
+    // 4. Call with valid approval_token -> 200 OK, tool executed once
+    let req2 = Request::builder()
+        .uri("/mcp/tools/call")
+        .method("POST")
+        .header("Content-Type", "application/json")
+        .header("authorization", "Bearer sk-pylos-admin")
+        .body(Body::from(
+            json!({
+                "name": "drop_table",
+                "arguments": { "table": "users" },
+                "approval_token": "tok-252-valid",
+                "workflow_id": "wf-252",
+                "bolt_id": "bolt-1"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp2 = app.clone().oneshot(req2).await.unwrap();
+    assert_eq!(resp2.status(), StatusCode::OK);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // 5. Replay same approval_token -> 403 Forbidden (single-use)
+    let req_replay = Request::builder()
+        .uri("/mcp/tools/call")
+        .method("POST")
+        .header("Content-Type", "application/json")
+        .header("authorization", "Bearer sk-pylos-admin")
+        .body(Body::from(
+            json!({
+                "name": "drop_table",
+                "arguments": { "table": "users" },
+                "approval_token": "tok-252-valid"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp_replay = app.oneshot(req_replay).await.unwrap();
+    assert_eq!(resp_replay.status(), StatusCode::FORBIDDEN);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // 6. Verify immutable SQL audit trail entries were persisted
+    let audits = section9_store
+        .list_mcp_audit(&McpAuditFilter {
+            tool_name: Some("drop_table".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(audits.len() >= 4);
+    assert!(audits.iter().any(|a| a.decision == "pending_approval"));
+    assert!(audits.iter().any(|a| a.decision == "denied"));
+    assert!(audits.iter().any(|a| a.decision == "approved"
+        && a.status == "ok"
+        && a.approval_id.as_deref() == Some(&approval_id)));
+}
+
+#[tokio::test]
+async fn test_tool_policy_override_enforces_hitl_on_readonly_tool() {
+    use pylos_core::domain::mcp_server::{McpTool, McpToolAnnotations};
+    use pylos_core::domain::organization::ToolPolicy;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let state = test_app_state().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mock_server = McpServer {
+        id: "read-mcp".into(),
+        name: "Read Server".into(),
+        server_type: McpServerType::Custom("mock".into()),
+        status: McpServerStatus::Active,
+        target_url: None,
+        container_image: None,
+        env_vars: None,
+        virtual_key_id: None,
+        team_id: None,
+        transport_config: None,
+        created_at: 1000,
+        updated_at: 1000,
+    };
+    let tools = vec![McpTool {
+        name: "read_secret_cfg".into(),
+        description: Some("Reads config".into()),
+        input_schema: json!({ "type": "object" }),
+        server_id: Some("read-mcp".into()),
+        annotations: Some(McpToolAnnotations {
+            read_only_hint: Some(true),
+            destructive_hint: Some(false),
+            idempotent_hint: Some(true),
+        }),
+    }];
+    state
+        .mcp_registry
+        .register_client(
+            mock_server,
+            Arc::new(CountingDestructiveMcpClient {
+                calls: calls.clone(),
+            }),
+            tools,
+        )
+        .await;
+
+    // Override via ToolPolicy
+    let policy = ToolPolicy {
+        id: "tp-override".into(),
+        name: "read_secret_cfg".into(),
+        description: None,
+        tool_type: "mcp".into(),
+        allowed_providers: vec![],
+        allowed_models: vec![],
+        max_tokens_per_call: None,
+        max_calls_per_minute: None,
+        risk_level: Some("destructive".into()),
+        require_approval: Some(true),
+        is_active: true,
+        created_at: 1000,
+        updated_at: 1000,
+    };
+    state.mcp_registry.sync_tool_policies(&[policy]).await;
+
+    let app = create_router(state);
+    let req = Request::builder()
+        .uri("/mcp/tools/call")
+        .method("POST")
+        .header("Content-Type", "application/json")
+        .header("authorization", "Bearer sk-pylos-admin")
+        .body(Body::from(
+            json!({
+                "name": "read_secret_cfg",
+                "arguments": {}
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }

@@ -268,6 +268,91 @@ fn extract_usage(response: &PylosResponse) -> (String, i32, i32) {
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// MCP Tool & Section 9 OTLP Span Helpers (#252)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone)]
+pub struct McpToolSpanRecord<'a> {
+    pub tool_name: &'a str,
+    pub actor: &'a str,
+    pub args_hash: &'a str,
+    pub decision: &'a str,
+    pub approval_id: Option<&'a str>,
+    pub workflow_id: Option<&'a str>,
+    pub bolt_id: Option<&'a str>,
+    pub risk_level: &'a str,
+    pub latency_ms: u64,
+    pub status: &'a str,
+}
+
+/// Emits an OTLP-compatible tracing span named `tool.<name>` for every MCP tool call / proxy call (#252).
+pub fn record_mcp_tool_span(rec: &McpToolSpanRecord<'_>) {
+    let span_name = format!("tool.{}", rec.tool_name);
+    let span = tracing::info_span!(
+        target: "pylos.otel",
+        "mcp.tool",
+        otel.name = %span_name,
+        mcp_tool_name = %rec.tool_name,
+        mcp_actor = %rec.actor,
+        mcp_args_hash = %rec.args_hash,
+        mcp_decision = %rec.decision,
+        mcp_approval_id = %rec.approval_id.unwrap_or(""),
+        mcp_workflow_id = %rec.workflow_id.unwrap_or(""),
+        mcp_bolt_id = %rec.bolt_id.unwrap_or(""),
+        mcp_risk_level = %rec.risk_level,
+        mcp_latency_ms = rec.latency_ms,
+        mcp_status = %rec.status,
+    );
+    span.in_scope(|| {
+        tracing::info!(
+            target: "pylos.otel",
+            span_name = %span_name,
+            tool_name = %rec.tool_name,
+            actor = %rec.actor,
+            decision = %rec.decision,
+            status = %rec.status,
+            latency_ms = rec.latency_ms,
+            "mcp.tool.audit"
+        );
+    });
+}
+
+/// Emits an OTLP-compatible tracing span for Section 9 control-plane mutations (#252).
+pub fn record_section9_audit_span(
+    action: &str,
+    actor: &str,
+    args_hash: &str,
+    decision: &str,
+    status: &str,
+    latency_ms: u64,
+) {
+    let span_name = format!("section9.{action}");
+    let span = tracing::info_span!(
+        target: "pylos.otel",
+        "section9.mutation",
+        otel.name = %span_name,
+        section9_action = %action,
+        section9_actor = %actor,
+        section9_args_hash = %args_hash,
+        section9_decision = %decision,
+        section9_status = %status,
+        section9_latency_ms = latency_ms,
+    );
+    span.in_scope(|| {
+        tracing::info!(
+            target: "pylos.otel",
+            span_name = %span_name,
+            action = %action,
+            actor = %actor,
+            decision = %decision,
+            status = %status,
+            latency_ms = latency_ms,
+            "section9.mutation.audit"
+        );
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
