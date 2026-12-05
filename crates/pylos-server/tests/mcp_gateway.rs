@@ -57,6 +57,12 @@ async fn test_app_state() -> AppState {
         org_store,
         search_tool_store,
         mcp_server_store,
+        section9_store: Arc::new(
+            pylos_infrastructure::Section9Store::in_memory()
+                .await
+                .unwrap(),
+        ),
+        cel_router: Arc::new(pylos_application::CelRouter::new()),
         mcp_registry,
         admin_key_hash: Arc::new(tokio::sync::RwLock::new(Some(
             pylos_server::state::hash_admin_secret("test-admin-key"),

@@ -168,6 +168,12 @@ async fn build_sit_state(
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
         mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
+        section9_store: Arc::new(
+            pylos_infrastructure::Section9Store::in_memory()
+                .await
+                .unwrap(),
+        ),
+        cel_router: Arc::new(pylos_application::CelRouter::new()),
         mcp_registry: Arc::new(McpToolRegistry::new()),
         admin_key_hash: Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: Arc::new(tokio::sync::RwLock::new(false)),

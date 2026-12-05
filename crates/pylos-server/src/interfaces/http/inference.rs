@@ -229,8 +229,24 @@ pub async fn chat_completions(
         })
         .unwrap_or_default();
 
+    let mut ctx_headers = std::collections::HashMap::new();
+    for header_name in [
+        "x-pylos-sensitivity",
+        "x-sensitivity-level",
+        "x-pylos-complexity",
+        "x-complexity-score",
+        "x-pylos-token-count",
+        "x-pylos-agent-id",
+        "x-pylos-gpu-overloaded",
+    ] {
+        if let Some(val) = headers.get(header_name).and_then(|v| v.to_str().ok()) {
+            ctx_headers.insert(header_name.to_string(), val.to_string());
+        }
+    }
+
     let request = PylosRequest::ChatCompletion(payload);
     let mut ctx = RequestContext {
+        headers: ctx_headers,
         trace_id: Some(request_id.clone()),
         force_provider,
         force_model,

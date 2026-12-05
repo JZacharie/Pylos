@@ -173,6 +173,34 @@ impl InferenceOrchestrator {
             allowed_providers.retain(|(provider, _)| provider.name() == forced_prov);
         }
 
+        if let Some(cel_target) = ctx.headers.get("x-pylos-cel-target").map(String::as_str) {
+            let is_local_gpu = |provider: &Arc<dyn Provider>, cfg: &ProviderConfig| -> bool {
+                let name = provider.name().to_lowercase();
+                matches!(
+                    cfg.kind,
+                    pylos_core::domain::provider::ProviderKind::Ollama
+                        | pylos_core::domain::provider::ProviderKind::Lemonade
+                ) || name.contains("ollama")
+                    || name.contains("vllm")
+                    || name.contains("local")
+            };
+            match cel_target {
+                "local_gpu" => {
+                    // Zero-Exfiltration : ne jamais router vers un provider cloud quand CEL cible local_gpu
+                    allowed_providers.retain(|(provider, cfg)| is_local_gpu(provider, cfg));
+                }
+                "cloud_filtered" => {
+                    let has_cloud = allowed_providers
+                        .iter()
+                        .any(|(provider, cfg)| !is_local_gpu(provider, cfg));
+                    if has_cloud {
+                        allowed_providers.retain(|(provider, cfg)| !is_local_gpu(provider, cfg));
+                    }
+                }
+                _ => {}
+            }
+        }
+
         // 2. Separate into supporting and non-supporting providers
         let mut supporting = Vec::new();
         let mut non_supporting = Vec::new();
