@@ -17,6 +17,7 @@ pub mod provider_availability;
 pub mod quota_guard;
 pub mod rag_plugin;
 pub mod rate_limit_plugin;
+pub mod section9_plugin;
 pub mod semantic_cache;
 pub mod smart_router;
 pub mod structured_output;
@@ -49,6 +50,7 @@ pub use quota_guard::{
 };
 pub use rag_plugin::{RagConfig, RagPlugin};
 pub use rate_limit_plugin::RateLimitPlugin;
+pub use section9_plugin::Section9GovernancePlugin;
 pub use semantic_cache::SemanticCachePlugin;
 pub use smart_router::SmartRouterPlugin;
 pub use structured_output::StructuredOutputPlugin;

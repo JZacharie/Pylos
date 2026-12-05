@@ -1,40 +1,8 @@
-use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::info;
 
-/// Context variables available to CEL routing rules (Wave 3 — Issue #238).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CelRoutingContext {
-    pub sensitivity_level: String,
-    pub token_count: u64,
-    pub complexity_score: f64,
-    pub agent_id: String,
-    pub model_requested: String,
-    pub gpu_overloaded: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CelRoutingRule {
-    pub name: String,
-    pub expression: String,
-    pub target: String,
-    pub priority: i32,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CelRoutingDecision {
-    pub matched_rule: String,
-    pub target: String,
-    pub reason: String,
-    pub fallback_applied: bool,
-}
+pub use pylos_core::domain::section9::{CelRoutingContext, CelRoutingDecision, CelRoutingRule};
 
 /// Dynamic CEL-like routing engine supporting live rule reload without restart.
 #[derive(Clone)]

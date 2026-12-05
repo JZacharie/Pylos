@@ -11,6 +11,7 @@ pub mod provider;
 pub mod repositories;
 pub mod request;
 pub mod search_tool;
+pub mod section9;
 pub mod system_prompt;
 pub mod traits;
 pub mod virtual_key;

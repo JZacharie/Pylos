@@ -165,6 +165,12 @@ async fn test_chat_completions_unary() {
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
         mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
+        section9_store: Arc::new(
+            pylos_infrastructure::Section9Store::in_memory()
+                .await
+                .unwrap(),
+        ),
+        cel_router: Arc::new(pylos_application::CelRouter::new()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: std::sync::Arc::new(tokio::sync::RwLock::new(false)),
@@ -246,6 +252,12 @@ async fn test_chat_completions_stream() {
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
         mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
+        section9_store: Arc::new(
+            pylos_infrastructure::Section9Store::in_memory()
+                .await
+                .unwrap(),
+        ),
+        cel_router: Arc::new(pylos_application::CelRouter::new()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: std::sync::Arc::new(tokio::sync::RwLock::new(false)),
@@ -335,6 +347,12 @@ async fn test_image_generations() {
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
         mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
+        section9_store: Arc::new(
+            pylos_infrastructure::Section9Store::in_memory()
+                .await
+                .unwrap(),
+        ),
+        cel_router: Arc::new(pylos_application::CelRouter::new()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: std::sync::Arc::new(tokio::sync::RwLock::new(false)),
@@ -490,6 +508,12 @@ async fn test_a2a_allowed_models_routing() {
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
         mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
+        section9_store: Arc::new(
+            pylos_infrastructure::Section9Store::in_memory()
+                .await
+                .unwrap(),
+        ),
+        cel_router: Arc::new(pylos_application::CelRouter::new()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: std::sync::Arc::new(tokio::sync::RwLock::new(false)),
@@ -683,6 +707,12 @@ async fn test_semantic_caching_flow() {
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
         mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
+        section9_store: Arc::new(
+            pylos_infrastructure::Section9Store::in_memory()
+                .await
+                .unwrap(),
+        ),
+        cel_router: Arc::new(pylos_application::CelRouter::new()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: std::sync::Arc::new(tokio::sync::RwLock::new(false)),
@@ -833,6 +863,12 @@ async fn test_structured_outputs_validation() {
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
         mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
+        section9_store: Arc::new(
+            pylos_infrastructure::Section9Store::in_memory()
+                .await
+                .unwrap(),
+        ),
+        cel_router: Arc::new(pylos_application::CelRouter::new()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: std::sync::Arc::new(tokio::sync::RwLock::new(false)),
@@ -958,6 +994,12 @@ async fn test_inference_queuing_and_timeout() {
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
         mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
+        section9_store: Arc::new(
+            pylos_infrastructure::Section9Store::in_memory()
+                .await
+                .unwrap(),
+        ),
+        cel_router: Arc::new(pylos_application::CelRouter::new()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: std::sync::Arc::new(tokio::sync::RwLock::new(false)),
@@ -1138,6 +1180,12 @@ async fn test_virtual_key_cannot_escape_provider_restrictions() {
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
         mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
+        section9_store: Arc::new(
+            pylos_infrastructure::Section9Store::in_memory()
+                .await
+                .unwrap(),
+        ),
+        cel_router: Arc::new(pylos_application::CelRouter::new()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: std::sync::Arc::new(tokio::sync::RwLock::new(false)),
@@ -1325,6 +1373,12 @@ async fn state_with(
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
         mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
+        section9_store: Arc::new(
+            pylos_infrastructure::Section9Store::in_memory()
+                .await
+                .unwrap(),
+        ),
+        cel_router: Arc::new(pylos_application::CelRouter::new()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: std::sync::Arc::new(tokio::sync::RwLock::new(false)),
@@ -1744,6 +1798,12 @@ async fn test_guardrails_blocking_mode_http() {
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
         mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
+        section9_store: Arc::new(
+            pylos_infrastructure::Section9Store::in_memory()
+                .await
+                .unwrap(),
+        ),
+        cel_router: Arc::new(pylos_application::CelRouter::new()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: Arc::new(tokio::sync::RwLock::new(false)),
@@ -1864,6 +1924,12 @@ async fn test_malformed_inputs_do_not_panic_server() {
         org_store: Arc::new(OrganizationStore::in_memory().await.unwrap()),
         search_tool_store: Arc::new(SearchToolStore::in_memory().await.unwrap()),
         mcp_server_store: Arc::new(McpServerStore::in_memory().await.unwrap()),
+        section9_store: Arc::new(
+            pylos_infrastructure::Section9Store::in_memory()
+                .await
+                .unwrap(),
+        ),
+        cel_router: Arc::new(pylos_application::CelRouter::new()),
         mcp_registry: Arc::new(pylos_application::McpToolRegistry::new()),
         admin_key_hash: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
         setup_required: std::sync::Arc::new(tokio::sync::RwLock::new(false)),

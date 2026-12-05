@@ -2,18 +2,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use pylos_application::{
-    BudgetPlugin, ConfigStore, GuardrailsPlugin, InferenceOrchestrator, OtelConfig,
-    PrefixCachePlugin, RateLimitPlugin, SemanticCachePlugin, SmartRouterPlugin,
-    StructuredOutputPlugin,
+    BudgetPlugin, CelRouter, ConfigStore, GuardrailsPlugin, InferenceOrchestrator, OtelConfig,
+    PrefixCachePlugin, RateLimitPlugin, Section9GovernancePlugin, SemanticCachePlugin,
+    SmartRouterPlugin, StructuredOutputPlugin,
 };
 use pylos_core::domain::logging::{
     GuardrailsBreakdown, GuardrailsTimeline, HistogramBucket, LogEntry, LogFilter, LogStats,
     TokenBucket,
 };
+use pylos_core::domain::section9::Section9Repository;
 use pylos_core::domain::traits::{LlmPlugin, Provider};
 use pylos_infrastructure::{
     BudgetStore, LogStore, McpServerStore, ModelCatalog, OrganizationStore, PgLogStore,
-    RateLimitStore, SearchToolStore, SystemPromptStore, VirtualKeyStore,
+    RateLimitStore, SearchToolStore, Section9Store, SystemPromptStore, VirtualKeyStore,
 };
 
 use crate::metrics::Metrics;
@@ -118,6 +119,8 @@ pub struct AppState {
     pub org_store: Arc<OrganizationStore>,
     pub search_tool_store: Arc<SearchToolStore>,
     pub mcp_server_store: Arc<McpServerStore>,
+    pub section9_store: Arc<Section9Store>,
+    pub cel_router: Arc<CelRouter>,
     pub mcp_registry: Arc<pylos_application::McpToolRegistry>,
     pub admin_key_hash: Arc<tokio::sync::RwLock<Option<String>>>,
     pub setup_required: Arc<tokio::sync::RwLock<bool>>,
@@ -150,6 +153,7 @@ impl AppState {
         Arc<OrganizationStore>,
         Arc<SearchToolStore>,
         Arc<McpServerStore>,
+        Arc<Section9Store>,
     )> {
         let db_scheme = db_url.split(':').next().unwrap_or("unknown");
         tracing::info!(database_url = %format!("{}://***@***/***", db_scheme), "Using PostgreSQL for all stores");
@@ -199,6 +203,10 @@ impl AppState {
             Arc::new(McpServerStore::open_postgres(db_url).await.map_err(|e| {
                 anyhow::anyhow!("Failed to open PostgreSQL MCP server store: {}", e)
             })?);
+        let pg_section9 =
+            Arc::new(Section9Store::open_postgres(db_url).await.map_err(|e| {
+                anyhow::anyhow!("Failed to open PostgreSQL Section 9 store: {}", e)
+            })?);
 
         match pylos_infrastructure::SqlConfigRepository::open(db_url).await {
             Ok(repo) => {
@@ -221,6 +229,7 @@ impl AppState {
             pg_org,
             pg_search_tool,
             pg_mcp,
+            pg_section9,
         ))
     }
 
@@ -237,6 +246,7 @@ impl AppState {
         Arc<OrganizationStore>,
         Arc<SearchToolStore>,
         Arc<McpServerStore>,
+        Arc<Section9Store>,
     )> {
         let data_dir = data_dir.unwrap_or_else(|| {
             std::env::var("PYLOS_DATA_DIR")
@@ -310,6 +320,13 @@ impl AppState {
                 .map_err(|e| anyhow::anyhow!("Failed to open MCP server store: {}", e))?,
         );
 
+        let section9_db_path = data_dir.join("pylos-section9.db");
+        let sqlite_section9 = Arc::new(
+            Section9Store::open(&section9_db_path)
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to open Section 9 store: {}", e))?,
+        );
+
         let config_db_path = data_dir.join("pylos-config.db");
         let sqlite_config_db_url =
             format!("sqlite://{}?mode=rwc", config_db_path.to_string_lossy());
@@ -334,6 +351,7 @@ impl AppState {
             sqlite_org,
             sqlite_search_tool,
             sqlite_mcp,
+            sqlite_section9,
         ))
     }
 
@@ -368,6 +386,8 @@ impl AppState {
         budget_store: &Arc<BudgetStore>,
         rate_limit_store: &Arc<RateLimitStore>,
         config_store: &Arc<ConfigStore>,
+        section9_store: &Arc<Section9Store>,
+        cel_router: &Arc<CelRouter>,
         providers: &[(
             Arc<dyn Provider>,
             pylos_core::domain::provider::ProviderConfig,
@@ -380,6 +400,12 @@ impl AppState {
             Arc::clone(budget_store) as Arc<dyn pylos_core::domain::repositories::BudgetRepository>
         )));
         tracing::info!("Budget plugin enabled");
+
+        plugins.push(Arc::new(Section9GovernancePlugin::new(
+            Arc::clone(cel_router),
+            Arc::clone(section9_store) as Arc<dyn Section9Repository>,
+        )));
+        tracing::info!("Section 9 CEL & token governance plugin enabled");
 
         // StructuredOutputPlugin — check for optional correction config
         {
@@ -801,6 +827,7 @@ impl AppState {
             org_store,
             search_tool_store,
             mcp_server_store,
+            section9_store,
         ) = if let Some(ref db_url) = database_url {
             Self::init_postgres_stores(db_url, &config_store).await?
         } else {
@@ -825,11 +852,24 @@ impl AppState {
             }
         }
 
+        let cel_router = Arc::new(CelRouter::new());
+        match section9_store.list_cel_rules().await {
+            Ok(rules) if !rules.is_empty() => {
+                cel_router.reload_rules(rules).await;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "Failed to load persisted CEL routing rules");
+            }
+        }
+
         let plugins = Self::register_plugins(
             &cfg,
             &budget_store,
             &rate_limit_store,
             &config_store,
+            &section9_store,
+            &cel_router,
             &providers,
         )
         .await;
@@ -919,6 +959,8 @@ impl AppState {
             org_store,
             search_tool_store,
             mcp_server_store,
+            section9_store,
+            cel_router,
             mcp_registry,
             admin_key_hash,
             setup_required,
