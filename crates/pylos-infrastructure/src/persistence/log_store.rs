@@ -56,6 +56,13 @@ impl SqliteBackend {
         let _ = b
             .conn
             .execute("ALTER TABLE logs ADD COLUMN caveman_input TEXT", []);
+        let _ = b
+            .conn
+            .execute("ALTER TABLE logs ADD COLUMN workflow_id TEXT", []);
+        let _ = b
+            .conn
+            .execute("ALTER TABLE logs ADD COLUMN bolt_id TEXT", []);
+        let _ = b.conn.execute("ALTER TABLE logs ADD COLUMN phase TEXT", []);
         Ok(b)
     }
 
@@ -90,7 +97,7 @@ impl SqliteBackend {
     fn insert(&self, e: &LogEntry) -> rusqlite::Result<()> {
         self.conn.execute(
             "INSERT OR IGNORE INTO logs VALUES
-             (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)",
+             (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28)",
             params![
                 e.id,
                 e.timestamp,
@@ -117,6 +124,9 @@ impl SqliteBackend {
                 e.pii_mapping,
                 e.moderation_scores,
                 e.caveman_input,
+                e.workflow_id,
+                e.bolt_id,
+                e.phase,
             ],
         )?;
         Ok(())
@@ -209,6 +219,9 @@ impl SqliteBackend {
                     total_prompt_tokens: r.get::<_, Option<i64>>(5)?.unwrap_or(0),
                     total_completion_tokens: r.get::<_, Option<i64>>(6)?.unwrap_or(0),
                     total_compression_saved_bytes: r.get::<_, Option<i64>>(7)?.unwrap_or(0),
+                    by_workflow: vec![],
+                    by_bolt: vec![],
+                    by_phase: vec![],
                 })
             },
         )
@@ -516,6 +529,21 @@ fn build_guardrails_where(filter: &LogFilter) -> (String, Vec<Box<dyn rusqlite::
         conditions.push(format!("virtual_key = ?{idx}"));
         params_vec.push(Box::new(vk.clone()));
     }
+    if let Some(ref wf) = filter.workflow_id {
+        idx += 1;
+        conditions.push(format!("workflow_id = ?{idx}"));
+        params_vec.push(Box::new(wf.clone()));
+    }
+    if let Some(ref bolt) = filter.bolt_id {
+        idx += 1;
+        conditions.push(format!("bolt_id = ?{idx}"));
+        params_vec.push(Box::new(bolt.clone()));
+    }
+    if let Some(ref phase) = filter.phase {
+        idx += 1;
+        conditions.push(format!("phase = ?{idx}"));
+        params_vec.push(Box::new(phase.clone()));
+    }
 
     (conditions.join(" AND "), params_vec)
 }
@@ -555,6 +583,21 @@ fn build_where_clause(filter: &LogFilter) -> (String, Vec<Box<dyn rusqlite::type
         conditions.push(format!("virtual_key = ?{idx}"));
         params_vec.push(Box::new(vk.clone()));
     }
+    if let Some(ref wf) = filter.workflow_id {
+        idx += 1;
+        conditions.push(format!("workflow_id = ?{idx}"));
+        params_vec.push(Box::new(wf.clone()));
+    }
+    if let Some(ref bolt) = filter.bolt_id {
+        idx += 1;
+        conditions.push(format!("bolt_id = ?{idx}"));
+        params_vec.push(Box::new(bolt.clone()));
+    }
+    if let Some(ref phase) = filter.phase {
+        idx += 1;
+        conditions.push(format!("phase = ?{idx}"));
+        params_vec.push(Box::new(phase.clone()));
+    }
 
     let where_str = if conditions.is_empty() {
         String::new()
@@ -592,6 +635,9 @@ fn row_to_entry(r: &rusqlite::Row) -> rusqlite::Result<LogEntry> {
         pii_mapping: r.get(22).ok(),
         moderation_scores: r.get(23).ok(),
         caveman_input: r.get(24).ok(),
+        workflow_id: r.get(25).ok(),
+        bolt_id: r.get(26).ok(),
+        phase: r.get(27).ok(),
     })
 }
 
@@ -840,6 +886,9 @@ fn memory_stats(entries: &[&LogEntry]) -> LogStats {
             .iter()
             .map(|e| e.compression_saved_bytes as i64)
             .sum(),
+        by_workflow: vec![],
+        by_bolt: vec![],
+        by_phase: vec![],
     }
 }
 

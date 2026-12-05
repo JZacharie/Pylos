@@ -291,6 +291,9 @@ async fn verify_log_repo(log_store: &dyn pylos_core::domain::repositories::LogRe
         pii_mapping: None,
         moderation_scores: None,
         caveman_input: None,
+        workflow_id: None,
+        bolt_id: None,
+        phase: None,
     };
     log_store.push(entry).await;
     let (items, total) = log_store.list(10, 0, &LogFilter::default()).await;

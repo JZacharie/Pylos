@@ -83,6 +83,9 @@ impl LlmPlugin for OtelPlugin {
             gen_ai_system = system,
             service_name = service.as_str(),
             vk = ctx.virtual_key.as_deref().unwrap_or(""),
+            aidlc_workflow_id = ctx.workflow_id.as_deref().unwrap_or(""),
+            aidlc_bolt_id = ctx.bolt_id.as_deref().unwrap_or(""),
+            aidlc_phase = ctx.phase.as_deref().unwrap_or(""),
         );
 
         // Enregistre l'événement de début dans le span
@@ -133,6 +136,9 @@ impl LlmPlugin for OtelPlugin {
                     gen_ai_usage_input_tokens = input_tokens,
                     gen_ai_usage_output_tokens = output_tokens,
                     gen_ai_latency_ms = latency_ms,
+                    aidlc_workflow_id = ctx.workflow_id.as_deref().unwrap_or(""),
+                    aidlc_bolt_id = ctx.bolt_id.as_deref().unwrap_or(""),
+                    aidlc_phase = ctx.phase.as_deref().unwrap_or(""),
                     "llm.call.complete"
                 );
 

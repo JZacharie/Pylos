@@ -44,12 +44,9 @@ impl GuardrailsQuery {
         });
 
         LogFilter {
-            provider: None,
-            model: None,
-            status: None,
             since_ms,
             until_ms: self.until_ms,
-            virtual_key: None,
+            ..Default::default()
         }
     }
 }
@@ -106,12 +103,9 @@ pub async fn get_guardrails_stats(
     });
 
     let filter = LogFilter {
-        provider: None,
-        model: None,
-        status: None,
         since_ms,
         until_ms: query.until_ms,
-        virtual_key: None,
+        ..Default::default()
     };
 
     let breakdown = state.log_store.guardrails_breakdown(&filter).await;
