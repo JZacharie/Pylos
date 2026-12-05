@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use prometheus::{
-    register_histogram_vec_with_registry, register_int_counter_vec_with_registry,
-    register_int_gauge_with_registry, Encoder, HistogramVec, IntCounterVec, IntGauge, Registry,
-    TextEncoder,
+    register_counter_vec_with_registry, register_histogram_vec_with_registry,
+    register_int_counter_vec_with_registry, register_int_gauge_with_registry, CounterVec, Encoder,
+    HistogramVec, IntCounterVec, IntGauge, Registry, TextEncoder,
 };
 
 /// Métriques Prometheus exposées par Pylos
@@ -59,6 +59,12 @@ pub struct Metrics {
 
     /// Latence des appels vers l'API pipeline Mnemosyne (#47)
     pub pipeline_request_duration_seconds: HistogramVec,
+
+    /// Requêtes AI-DLC par workflow, bolt et phase (#253)
+    pub aidlc_requests_total: IntCounterVec,
+
+    /// Coût cumulé AI-DLC en USD par workflow, bolt et phase (#253)
+    pub aidlc_cost_usd_total: CounterVec,
 }
 
 impl Metrics {
@@ -198,6 +204,22 @@ impl Metrics {
         )
         .expect("Failed to register pipeline_request_duration_seconds");
 
+        let aidlc_requests_total = register_int_counter_vec_with_registry!(
+            "pylos_aidlc_requests_total",
+            "Total AI-DLC inference requests by workflow, bolt and phase",
+            &["workflow_id", "bolt_id", "phase"],
+            registry
+        )
+        .expect("Failed to register aidlc_requests_total");
+
+        let aidlc_cost_usd_total = register_counter_vec_with_registry!(
+            "pylos_aidlc_cost_usd_total",
+            "Total AI-DLC inference cost in USD by workflow, bolt and phase",
+            &["workflow_id", "bolt_id", "phase"],
+            registry
+        )
+        .expect("Failed to register aidlc_cost_usd_total");
+
         Self {
             registry: Arc::new(registry),
             inference_requests_total,
@@ -216,6 +238,8 @@ impl Metrics {
             pipeline_requests_total,
             pipeline_retries_total,
             pipeline_request_duration_seconds,
+            aidlc_requests_total,
+            aidlc_cost_usd_total,
         }
     }
 
@@ -278,6 +302,36 @@ impl Metrics {
             self.inference_cost_usd
                 .with_label_values(&[provider, label])
                 .observe(cost_usd);
+        }
+    }
+
+    /// Enregistre une requête et son coût FinOps AI-DLC par workflow / bolt / phase (#253)
+    pub fn record_aidlc_usage(
+        &self,
+        workflow_id: Option<&str>,
+        bolt_id: Option<&str>,
+        phase: Option<&str>,
+        cost_usd: f64,
+    ) {
+        if workflow_id.is_none() && bolt_id.is_none() && phase.is_none() {
+            return;
+        }
+        let wf = workflow_id
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+            .unwrap_or("none");
+        let bolt = bolt_id
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+            .unwrap_or("none");
+        let ph = phase
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+            .unwrap_or("none");
+        self.aidlc_requests_total
+            .with_label_values(&[wf, bolt, ph])
+            .inc();
+        if cost_usd > 0.0 {
+            self.aidlc_cost_usd_total
+                .with_label_values(&[wf, bolt, ph])
+                .inc_by(cost_usd);
         }
     }
 

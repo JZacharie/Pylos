@@ -135,4 +135,12 @@ pub struct RequestContext {
     pub escalate: bool,
     /// Thème détecté ou demandé (`code`, `reasoning`, `summary`, `vision`, `general`) (#211)
     pub theme: Option<String>,
+    /// Identifiant unique de la requête (UUID) pour la corrélation et le suivi concurrent (#253)
+    pub request_id: Option<String>,
+    /// Identifiant de workflow AI-DLC (`X-AIDLC-Workflow-Id`) (#253)
+    pub workflow_id: Option<String>,
+    /// Identifiant de bolt AI-DLC (`X-AIDLC-Bolt-Id`) (#253)
+    pub bolt_id: Option<String>,
+    /// Phase AI-DLC (`X-AIDLC-Phase`) (#253)
+    pub phase: Option<String>,
 }

@@ -842,6 +842,12 @@ impl AppState {
             }
         }
 
+        for envelope_cfg in &cfg.governance.finops_envelopes {
+            if let Err(e) = budget_store.upsert_envelope(envelope_cfg).await {
+                tracing::warn!(envelope_id = %envelope_cfg.id, error = %e, "Failed to init FinOps envelope");
+            }
+        }
+
         for vk_cfg in &cfg.governance.virtual_keys {
             if let Some(rl_id) = &vk_cfg.rate_limit_id {
                 if let Some(rl_cfg) = cfg.governance.rate_limits.iter().find(|r| &r.id == rl_id) {

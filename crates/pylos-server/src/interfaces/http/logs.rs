@@ -28,6 +28,9 @@ pub struct LogsQuery {
     pub since_ms: Option<i64>,
     pub until_ms: Option<i64>,
     pub virtual_key: Option<String>,
+    pub workflow_id: Option<String>,
+    pub bolt_id: Option<String>,
+    pub phase: Option<String>,
 }
 
 fn default_limit() -> usize {
@@ -64,6 +67,9 @@ impl LogsQuery {
             since_ms,
             until_ms: self.until_ms,
             virtual_key: self.virtual_key.clone(),
+            workflow_id: self.workflow_id.clone(),
+            bolt_id: self.bolt_id.clone(),
+            phase: self.phase.clone(),
         }
     }
 }

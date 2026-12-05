@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use tracing::{debug, info};
 
 use super::db_pool::{DbPool, DbValue};
-use pylos_core::domain::config::BudgetConfig;
-use pylos_core::domain::repositories::BudgetRepository;
+use pylos_core::domain::config::{BudgetConfig, FinOpsEnvelopeConfig};
+use pylos_core::domain::repositories::{BudgetRepository, EnvelopeCheckStatus};
 use pylos_core::error::PylosError;
 
 #[derive(Clone)]
@@ -48,6 +48,21 @@ impl BudgetStore {
                 current_usd    REAL NOT NULL DEFAULT 0.0,
                 reset_at       INTEGER NOT NULL,
                 PRIMARY KEY (virtual_key_id, period)
+            )
+            "#,
+            vec![],
+        )
+        .await?;
+        pool.execute(
+            r#"
+            CREATE TABLE IF NOT EXISTS finops_envelopes (
+                scope_type        TEXT NOT NULL,
+                scope_id          TEXT NOT NULL,
+                id                TEXT NOT NULL,
+                soft_limit_usd    REAL,
+                hard_limit_usd    REAL NOT NULL,
+                current_usage_usd REAL NOT NULL DEFAULT 0.0,
+                PRIMARY KEY (scope_type, scope_id)
             )
             "#,
             vec![],
@@ -198,6 +213,107 @@ impl BudgetStore {
             )
             .await;
     }
+
+    pub async fn upsert_envelope(
+        &self,
+        envelope: &FinOpsEnvelopeConfig,
+    ) -> Result<(), sqlx::Error> {
+        self.pool
+            .execute(
+                "INSERT INTO finops_envelopes (scope_type, scope_id, id, soft_limit_usd, hard_limit_usd, current_usage_usd) \
+                 VALUES ($1, $2, $3, $4, $5, $6) \
+                 ON CONFLICT(scope_type, scope_id) DO UPDATE SET \
+                 id = excluded.id, \
+                 soft_limit_usd = excluded.soft_limit_usd, \
+                 hard_limit_usd = excluded.hard_limit_usd",
+                vec![
+                    DbValue::Text(envelope.scope_type.clone()),
+                    DbValue::Text(envelope.scope_id.clone()),
+                    DbValue::Text(envelope.id.clone()),
+                    DbValue::OptF64(envelope.soft_limit_usd),
+                    DbValue::F64(envelope.hard_limit_usd),
+                    DbValue::F64(envelope.current_usage_usd),
+                ],
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn check_envelope(
+        &self,
+        scope_type: &str,
+        scope_id: &str,
+        estimated_cost: f64,
+    ) -> Result<EnvelopeCheckStatus, PylosError> {
+        let row = self
+            .pool
+            .fetch_optional(
+                "SELECT soft_limit_usd, hard_limit_usd, current_usage_usd FROM finops_envelopes WHERE scope_type = $1 AND scope_id = $2",
+                vec![
+                    DbValue::Text(scope_type.to_string()),
+                    DbValue::Text(scope_id.to_string()),
+                ],
+            )
+            .await
+            .ok()
+            .flatten();
+
+        if let Some(r) = row {
+            let soft_limit_usd = r.get_opt_f64("soft_limit_usd");
+            let hard_limit_usd = r.get_f64("hard_limit_usd");
+            let current_usd = r.get_f64("current_usage_usd");
+            let projected = current_usd + estimated_cost;
+
+            if projected > hard_limit_usd {
+                return Err(PylosError::BudgetExceeded(format!(
+                    "FinOps {} envelope '{}' exceeded hard-cap: ${:.4} + ${:.4} > ${:.2}",
+                    scope_type, scope_id, current_usd, estimated_cost, hard_limit_usd
+                )));
+            }
+            if let Some(soft_limit) = soft_limit_usd {
+                if projected >= soft_limit {
+                    return Ok(EnvelopeCheckStatus::SoftCapExceeded {
+                        scope_type: scope_type.to_string(),
+                        scope_id: scope_id.to_string(),
+                        current_usd,
+                        soft_limit_usd: soft_limit,
+                        hard_limit_usd,
+                    });
+                }
+            }
+        }
+        Ok(EnvelopeCheckStatus::Ok)
+    }
+
+    pub async fn record_envelope_usage(&self, scope_type: &str, scope_id: &str, cost_usd: f64) {
+        if cost_usd <= 0.0 {
+            return;
+        }
+        let _ = self
+            .pool
+            .execute(
+                "UPDATE finops_envelopes SET current_usage_usd = current_usage_usd + $1 WHERE scope_type = $2 AND scope_id = $3",
+                vec![
+                    DbValue::F64(cost_usd),
+                    DbValue::Text(scope_type.to_string()),
+                    DbValue::Text(scope_id.to_string()),
+                ],
+            )
+            .await;
+    }
+
+    pub async fn delete_envelope(&self, scope_type: &str, scope_id: &str) {
+        let _ = self
+            .pool
+            .execute(
+                "DELETE FROM finops_envelopes WHERE scope_type = $1 AND scope_id = $2",
+                vec![
+                    DbValue::Text(scope_type.to_string()),
+                    DbValue::Text(scope_id.to_string()),
+                ],
+            )
+            .await;
+    }
 }
 
 #[async_trait]
@@ -218,6 +334,32 @@ impl BudgetRepository for BudgetStore {
 
     async fn delete_budget(&self, vk_id: &str) -> Result<(), PylosError> {
         self.delete_vk_entries(vk_id).await;
+        Ok(())
+    }
+
+    async fn check_envelope(
+        &self,
+        scope_type: &str,
+        scope_id: &str,
+        estimated_cost: f64,
+    ) -> Result<EnvelopeCheckStatus, PylosError> {
+        self.check_envelope(scope_type, scope_id, estimated_cost)
+            .await
+    }
+
+    async fn record_envelope_usage(&self, scope_type: &str, scope_id: &str, cost_usd: f64) {
+        self.record_envelope_usage(scope_type, scope_id, cost_usd)
+            .await;
+    }
+
+    async fn upsert_envelope(&self, envelope: &FinOpsEnvelopeConfig) -> Result<(), PylosError> {
+        self.upsert_envelope(envelope)
+            .await
+            .map_err(|e| PylosError::Internal(format!("Envelope upsert failed: {}", e)))
+    }
+
+    async fn delete_envelope(&self, scope_type: &str, scope_id: &str) -> Result<(), PylosError> {
+        self.delete_envelope(scope_type, scope_id).await;
         Ok(())
     }
 }
@@ -321,5 +463,45 @@ mod tests {
         let store = make_store().await;
         let result = store.check_budget("vk-unknown", 1000.0).await;
         assert!(result.is_ok(), "Keys without a budget should pass");
+    }
+
+    #[tokio::test]
+    async fn test_finops_envelope_soft_and_hard_cap() {
+        let store = make_store().await;
+        let env = FinOpsEnvelopeConfig {
+            id: "env-wf-1".into(),
+            scope_type: "workflow".into(),
+            scope_id: "wf-alpha".into(),
+            soft_limit_usd: Some(1.0),
+            hard_limit_usd: 2.0,
+            current_usage_usd: 0.0,
+        };
+        store.upsert_envelope(&env).await.unwrap();
+
+        assert_eq!(
+            store
+                .check_envelope("workflow", "wf-alpha", 0.5)
+                .await
+                .unwrap(),
+            EnvelopeCheckStatus::Ok
+        );
+
+        store
+            .record_envelope_usage("workflow", "wf-alpha", 1.2)
+            .await;
+        let status = store
+            .check_envelope("workflow", "wf-alpha", 0.1)
+            .await
+            .unwrap();
+        assert!(matches!(
+            status,
+            EnvelopeCheckStatus::SoftCapExceeded { .. }
+        ));
+
+        let err = store
+            .check_envelope("workflow", "wf-alpha", 0.9)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PylosError::BudgetExceeded(_)));
     }
 }

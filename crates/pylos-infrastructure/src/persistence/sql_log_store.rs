@@ -5,8 +5,8 @@ use tracing::info;
 
 use super::db_pool::{DbPool, DbRow, DbValue};
 use pylos_core::domain::logging::{
-    now_ms, GuardrailsBreakdown, GuardrailsTimeline, HistogramBucket, LogEntry, LogFilter,
-    LogStats, LogStatus, TokenBucket,
+    now_ms, FinOpsGroupStats, GuardrailsBreakdown, GuardrailsTimeline, HistogramBucket, LogEntry,
+    LogFilter, LogStats, LogStatus, TokenBucket,
 };
 use pylos_core::domain::repositories::LogRepository;
 
@@ -81,7 +81,10 @@ impl SqlLogStore {
                 compression_saved_bytes INTEGER NOT NULL DEFAULT 0,
                 guardrail_triggered INTEGER,
                 guardrail_type TEXT,
-                guardrail_detail TEXT
+                guardrail_detail TEXT,
+                workflow_id TEXT,
+                bolt_id TEXT,
+                phase TEXT
             )
             "#,
             vec![],
@@ -103,8 +106,9 @@ impl SqlLogStore {
                      prompt_tokens, completion_tokens, total_tokens, cost_usd,
                      finish_reason, error_message, virtual_key, is_stream,
                      input_preview, output_preview, compression_saved_bytes,
-                     guardrail_triggered, guardrail_type, guardrail_detail)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+                     guardrail_triggered, guardrail_type, guardrail_detail,
+                     workflow_id, bolt_id, phase)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
                 ON CONFLICT(id) DO NOTHING
                 "#,
                 vec![
@@ -129,6 +133,9 @@ impl SqlLogStore {
                     DbValue::Bool(entry.guardrail_triggered.unwrap_or(false)),
                     DbValue::OptText(entry.guardrail_type),
                     DbValue::OptText(entry.guardrail_detail),
+                    DbValue::OptText(entry.workflow_id),
+                    DbValue::OptText(entry.bolt_id),
+                    DbValue::OptText(entry.phase),
                 ],
             )
             .await;
@@ -196,7 +203,13 @@ impl SqlLogStore {
             where_clause
         );
 
-        let Some(row) = self.pool.fetch_optional(&sql, params).await.ok().flatten() else {
+        let Some(row) = self
+            .pool
+            .fetch_optional(&sql, params.clone())
+            .await
+            .ok()
+            .flatten()
+        else {
             return LogStats::default();
         };
         let total = row.get_i64("total");
@@ -204,6 +217,15 @@ impl SqlLogStore {
             return LogStats::default();
         }
         let successes = row.get_i64("successes");
+        let by_workflow = self
+            .query_finops_groups("workflow_id", &where_clause, &params)
+            .await;
+        let by_bolt = self
+            .query_finops_groups("bolt_id", &where_clause, &params)
+            .await;
+        let by_phase = self
+            .query_finops_groups("phase", &where_clause, &params)
+            .await;
         LogStats {
             total_requests: total as u64,
             success_rate: (successes as f64 / total as f64) * 100.0,
@@ -213,7 +235,44 @@ impl SqlLogStore {
             total_prompt_tokens: row.get_i64("total_prompt"),
             total_completion_tokens: row.get_i64("total_completion"),
             total_compression_saved_bytes: row.get_i64("total_compression_saved_bytes"),
+            by_workflow,
+            by_bolt,
+            by_phase,
         }
+    }
+
+    async fn query_finops_groups(
+        &self,
+        column: &str,
+        where_clause: &str,
+        params: &[DbValue],
+    ) -> Vec<FinOpsGroupStats> {
+        let col_filter = if where_clause.is_empty() {
+            format!("WHERE {column} IS NOT NULL AND {column} != ''")
+        } else {
+            format!("{where_clause} AND {column} IS NOT NULL AND {column} != ''")
+        };
+        let sql = format!(
+            "SELECT {column} AS grp_key,
+                    COUNT(*) AS total_requests,
+                    COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                    COALESCE(SUM(cost_usd), 0.0) AS total_cost_usd
+             FROM requests {col_filter}
+             GROUP BY {column}
+             ORDER BY {column} ASC"
+        );
+        self.pool
+            .fetch_all(&sql, params.to_vec())
+            .await
+            .unwrap_or_default()
+            .iter()
+            .map(|r| FinOpsGroupStats {
+                key: r.get_str("grp_key"),
+                total_requests: r.get_i64("total_requests") as u64,
+                total_tokens: r.get_i64("total_tokens"),
+                total_cost_usd: r.get_f64("total_cost_usd"),
+            })
+            .collect()
     }
 
     pub async fn histogram(&self, filter: &LogFilter, bucket_secs: i64) -> Vec<HistogramBucket> {
@@ -483,6 +542,18 @@ fn build_where_clause(filter: &LogFilter) -> (String, Vec<DbValue>) {
         conditions.push(format!("virtual_key = ${}", params.len() + 1));
         params.push(DbValue::Text(vk.clone()));
     }
+    if let Some(ref wf) = filter.workflow_id {
+        conditions.push(format!("workflow_id = ${}", params.len() + 1));
+        params.push(DbValue::Text(wf.clone()));
+    }
+    if let Some(ref bolt) = filter.bolt_id {
+        conditions.push(format!("bolt_id = ${}", params.len() + 1));
+        params.push(DbValue::Text(bolt.clone()));
+    }
+    if let Some(ref phase) = filter.phase {
+        conditions.push(format!("phase = ${}", params.len() + 1));
+        params.push(DbValue::Text(phase.clone()));
+    }
 
     let where_clause = if conditions.is_empty() {
         String::new()
@@ -528,6 +599,9 @@ fn row_to_log_entry(row: &DbRow) -> LogEntry {
         pii_mapping: None,
         moderation_scores: None,
         caveman_input: None,
+        workflow_id: row.get_opt_str("workflow_id"),
+        bolt_id: row.get_opt_str("bolt_id"),
+        phase: row.get_opt_str("phase"),
     }
 }
 
@@ -557,5 +631,77 @@ mod tests {
         let (items, total) = store.list(10, 0, &LogFilter::default()).await;
         assert_eq!(total, 1);
         assert_eq!(items[0].model, "gpt-4o");
+    }
+
+    #[tokio::test]
+    async fn test_sql_log_store_finops_aggregation_and_filters() {
+        let store = SqlLogStore::in_memory().await.unwrap();
+        let usage = pylos_core::domain::openai::Usage {
+            prompt_tokens: 1000,
+            completion_tokens: 500,
+            total_tokens: 1500,
+            ..Default::default()
+        };
+
+        let e1 = build_log_entry(
+            "openai",
+            "gpt-4o",
+            false,
+            LogStatus::Success,
+            10.0,
+            Some(&usage),
+            Some("stop".into()),
+            None,
+            None,
+            None,
+            None,
+            0,
+        )
+        .with_aidlc(
+            Some("wf-1".into()),
+            Some("bolt-a".into()),
+            Some("build".into()),
+        );
+
+        let e2 = build_log_entry(
+            "openai",
+            "gpt-4o",
+            false,
+            LogStatus::Success,
+            20.0,
+            Some(&usage),
+            Some("stop".into()),
+            None,
+            None,
+            None,
+            None,
+            0,
+        )
+        .with_aidlc(
+            Some("wf-1".into()),
+            Some("bolt-b".into()),
+            Some("test".into()),
+        );
+
+        store.push(e1).await;
+        store.push(e2).await;
+
+        let stats_all = store.stats(&LogFilter::default()).await;
+        assert_eq!(stats_all.total_requests, 2);
+        assert_eq!(stats_all.by_workflow.len(), 1);
+        assert_eq!(stats_all.by_workflow[0].key, "wf-1");
+        assert_eq!(stats_all.by_workflow[0].total_requests, 2);
+        assert_eq!(stats_all.by_bolt.len(), 2);
+        assert_eq!(stats_all.by_phase.len(), 2);
+
+        let stats_bolt = store
+            .stats(&LogFilter {
+                bolt_id: Some("bolt-a".into()),
+                ..Default::default()
+            })
+            .await;
+        assert_eq!(stats_bolt.total_requests, 1);
+        assert_eq!(stats_bolt.total_tokens, 1500);
+        assert!(stats_bolt.total_cost_usd > 0.0);
     }
 }

@@ -4,21 +4,55 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio::sync::RwLock;
 
-use crate::domain::config::{BudgetConfig, RateLimitConfig, VirtualKeyConfig};
+use crate::domain::config::{
+    BudgetConfig, FinOpsEnvelopeConfig, RateLimitConfig, VirtualKeyConfig,
+};
 use crate::domain::logging::{
-    GuardrailsBreakdown, GuardrailsTimeline, HistogramBucket, LogEntry, LogFilter, LogStats,
-    LogStatus, TokenBucket,
+    FinOpsGroupStats, GuardrailsBreakdown, GuardrailsTimeline, HistogramBucket, LogEntry,
+    LogFilter, LogStats, LogStatus, TokenBucket,
 };
 use crate::domain::organization::Organization;
 use crate::error::PylosError;
 
-/// Port de persistance pour les budgets par Virtual Key.
+/// Résultat de vérification d'une enveloppe FinOps (soft-cap vs ok) (#253).
+#[derive(Debug, Clone, PartialEq)]
+pub enum EnvelopeCheckStatus {
+    Ok,
+    SoftCapExceeded {
+        scope_type: String,
+        scope_id: String,
+        current_usd: f64,
+        soft_limit_usd: f64,
+        hard_limit_usd: f64,
+    },
+}
+
+/// Port de persistance pour les budgets par Virtual Key et enveloppes FinOps.
 #[async_trait]
 pub trait BudgetRepository: Send + Sync {
     async fn check_budget(&self, vk_id: &str, estimated_cost: f64) -> Result<(), PylosError>;
     async fn record_usage(&self, vk_id: &str, cost_usd: f64);
     async fn upsert_budget(&self, vk_id: &str, budget: &BudgetConfig) -> Result<(), PylosError>;
     async fn delete_budget(&self, vk_id: &str) -> Result<(), PylosError>;
+
+    async fn check_envelope(
+        &self,
+        _scope_type: &str,
+        _scope_id: &str,
+        _estimated_cost: f64,
+    ) -> Result<EnvelopeCheckStatus, PylosError> {
+        Ok(EnvelopeCheckStatus::Ok)
+    }
+
+    async fn record_envelope_usage(&self, _scope_type: &str, _scope_id: &str, _cost_usd: f64) {}
+
+    async fn upsert_envelope(&self, _envelope: &FinOpsEnvelopeConfig) -> Result<(), PylosError> {
+        Ok(())
+    }
+
+    async fn delete_envelope(&self, _scope_type: &str, _scope_id: &str) -> Result<(), PylosError> {
+        Ok(())
+    }
 }
 
 /// Port de persistance pour le rate limiting distribué par Virtual Key.
@@ -96,6 +130,7 @@ pub trait OrganizationRepository: Send + Sync {
 #[derive(Default, Clone)]
 pub struct InMemoryBudgetRepository {
     budgets: Arc<RwLock<HashMap<String, (f64, f64)>>>,
+    envelopes: Arc<RwLock<HashMap<(String, String), FinOpsEnvelopeConfig>>>,
 }
 
 impl InMemoryBudgetRepository {
@@ -137,6 +172,63 @@ impl BudgetRepository for InMemoryBudgetRepository {
 
     async fn delete_budget(&self, vk_id: &str) -> Result<(), PylosError> {
         self.budgets.write().await.remove(vk_id);
+        Ok(())
+    }
+
+    async fn check_envelope(
+        &self,
+        scope_type: &str,
+        scope_id: &str,
+        estimated_cost: f64,
+    ) -> Result<EnvelopeCheckStatus, PylosError> {
+        let map = self.envelopes.read().await;
+        if let Some(env) = map.get(&(scope_type.to_string(), scope_id.to_string())) {
+            let projected = env.current_usage_usd + estimated_cost;
+            if projected > env.hard_limit_usd {
+                return Err(PylosError::BudgetExceeded(format!(
+                    "FinOps {} envelope '{}' exceeded hard-cap: ${:.4} + ${:.4} > ${:.2}",
+                    scope_type, scope_id, env.current_usage_usd, estimated_cost, env.hard_limit_usd
+                )));
+            }
+            if let Some(soft_limit) = env.soft_limit_usd {
+                if projected >= soft_limit {
+                    return Ok(EnvelopeCheckStatus::SoftCapExceeded {
+                        scope_type: scope_type.to_string(),
+                        scope_id: scope_id.to_string(),
+                        current_usd: env.current_usage_usd,
+                        soft_limit_usd: soft_limit,
+                        hard_limit_usd: env.hard_limit_usd,
+                    });
+                }
+            }
+        }
+        Ok(EnvelopeCheckStatus::Ok)
+    }
+
+    async fn record_envelope_usage(&self, scope_type: &str, scope_id: &str, cost_usd: f64) {
+        if cost_usd <= 0.0 {
+            return;
+        }
+        let mut map = self.envelopes.write().await;
+        if let Some(env) = map.get_mut(&(scope_type.to_string(), scope_id.to_string())) {
+            env.current_usage_usd += cost_usd;
+        }
+    }
+
+    async fn upsert_envelope(&self, envelope: &FinOpsEnvelopeConfig) -> Result<(), PylosError> {
+        let mut map = self.envelopes.write().await;
+        map.insert(
+            (envelope.scope_type.clone(), envelope.scope_id.clone()),
+            envelope.clone(),
+        );
+        Ok(())
+    }
+
+    async fn delete_envelope(&self, scope_type: &str, scope_id: &str) -> Result<(), PylosError> {
+        self.envelopes
+            .write()
+            .await
+            .remove(&(scope_type.to_string(), scope_id.to_string()));
         Ok(())
     }
 }
@@ -335,6 +427,9 @@ impl LogRepository for InMemoryLogRepository {
                 .iter()
                 .map(|e| e.compression_saved_bytes as i64)
                 .sum(),
+            by_workflow: group_finops_stats(&filtered, |e| e.workflow_id.as_deref()),
+            by_bolt: group_finops_stats(&filtered, |e| e.bolt_id.as_deref()),
+            by_phase: group_finops_stats(&filtered, |e| e.phase.as_deref()),
         }
     }
 
@@ -406,4 +501,25 @@ impl OrganizationRepository for InMemoryOrganizationRepository {
     async fn delete_organization(&self, id: &str) -> Result<bool, PylosError> {
         Ok(self.orgs.write().await.remove(id).is_some())
     }
+}
+
+fn group_finops_stats<'a>(
+    entries: &[&'a LogEntry],
+    key_fn: impl Fn(&'a LogEntry) -> Option<&'a str>,
+) -> Vec<FinOpsGroupStats> {
+    let mut grouped: HashMap<&str, FinOpsGroupStats> = HashMap::new();
+    for entry in entries {
+        if let Some(k) = key_fn(entry).filter(|s| !s.is_empty()) {
+            let item = grouped.entry(k).or_insert_with(|| FinOpsGroupStats {
+                key: k.to_string(),
+                ..Default::default()
+            });
+            item.total_requests += 1;
+            item.total_tokens += i64::from(entry.total_tokens);
+            item.total_cost_usd += entry.cost_usd;
+        }
+    }
+    let mut result: Vec<FinOpsGroupStats> = grouped.into_values().collect();
+    result.sort_by(|a, b| a.key.cmp(&b.key));
+    result
 }

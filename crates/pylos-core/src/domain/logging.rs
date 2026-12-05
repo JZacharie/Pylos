@@ -31,6 +31,27 @@ pub struct LogEntry {
     pub pii_mapping: Option<String>,
     pub moderation_scores: Option<String>,
     pub caveman_input: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bolt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+}
+
+impl LogEntry {
+    /// Attache les dimensions FinOps AI-DLC (`workflow_id`, `bolt_id`, `phase`) à l'entrée de log.
+    pub fn with_aidlc(
+        mut self,
+        workflow_id: Option<String>,
+        bolt_id: Option<String>,
+        phase: Option<String>,
+    ) -> Self {
+        self.workflow_id = workflow_id;
+        self.bolt_id = bolt_id;
+        self.phase = phase;
+        self
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -58,6 +79,14 @@ impl LogStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct FinOpsGroupStats {
+    pub key: String,
+    pub total_requests: u64,
+    pub total_tokens: i64,
+    pub total_cost_usd: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct LogStats {
     pub total_requests: u64,
     pub success_rate: f64,
@@ -67,6 +96,12 @@ pub struct LogStats {
     pub total_prompt_tokens: i64,
     pub total_completion_tokens: i64,
     pub total_compression_saved_bytes: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_workflow: Vec<FinOpsGroupStats>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_bolt: Vec<FinOpsGroupStats>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_phase: Vec<FinOpsGroupStats>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,6 +128,9 @@ pub struct LogFilter {
     pub since_ms: Option<i64>,
     pub until_ms: Option<i64>,
     pub virtual_key: Option<String>,
+    pub workflow_id: Option<String>,
+    pub bolt_id: Option<String>,
+    pub phase: Option<String>,
 }
 
 impl LogFilter {
@@ -138,6 +176,21 @@ impl LogFilter {
         }
         if let Some(ref vk) = self.virtual_key {
             if entry.virtual_key.as_deref() != Some(vk.as_str()) {
+                return false;
+            }
+        }
+        if let Some(ref wf) = self.workflow_id {
+            if entry.workflow_id.as_deref() != Some(wf.as_str()) {
+                return false;
+            }
+        }
+        if let Some(ref bolt) = self.bolt_id {
+            if entry.bolt_id.as_deref() != Some(bolt.as_str()) {
+                return false;
+            }
+        }
+        if let Some(ref phase) = self.phase {
+            if entry.phase.as_deref() != Some(phase.as_str()) {
                 return false;
             }
         }
@@ -274,6 +327,9 @@ pub fn build_log_entry_full(
         pii_mapping,
         moderation_scores,
         caveman_input,
+        workflow_id: None,
+        bolt_id: None,
+        phase: None,
     }
 }
 

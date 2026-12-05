@@ -509,6 +509,10 @@ pub struct GovernanceConfig {
     /// Règles de routing (CEL)
     #[serde(default)]
     pub routing_rules: Vec<RoutingRuleConfig>,
+
+    /// Enveloppes FinOps par Workflow ou Bolt AI-DLC (#253)
+    #[serde(default)]
+    pub finops_envelopes: Vec<FinOpsEnvelopeConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -648,6 +652,23 @@ pub struct BudgetConfig {
     pub current_usage: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub virtual_key_id: Option<String>,
+}
+
+/// Enveloppe budgétaire FinOps par Workflow ou Bolt AI-DLC (#253).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FinOpsEnvelopeConfig {
+    pub id: String,
+    /// Périmètre : "workflow" | "bolt"
+    pub scope_type: String,
+    /// Identifiant du workflow ou du bolt
+    pub scope_id: String,
+    /// Seuil d'alerte soft-cap en USD (optionnel)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub soft_limit_usd: Option<f64>,
+    /// Seuil bloquant hard-cap en USD
+    pub hard_limit_usd: f64,
+    #[serde(default)]
+    pub current_usage_usd: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

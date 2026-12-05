@@ -229,6 +229,25 @@ pub async fn chat_completions(
         })
         .unwrap_or_default();
 
+    let workflow_id = headers
+        .get("x-aidlc-workflow-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let bolt_id = headers
+        .get("x-aidlc-bolt-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let phase = headers
+        .get("x-aidlc-phase")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
     let mut ctx_headers = std::collections::HashMap::new();
     for header_name in [
         "x-pylos-sensitivity",
@@ -248,6 +267,10 @@ pub async fn chat_completions(
     let mut ctx = RequestContext {
         headers: ctx_headers,
         trace_id: Some(request_id.clone()),
+        request_id: Some(request_id.clone()),
+        workflow_id,
+        bolt_id,
+        phase,
         force_provider,
         force_model,
         request_priority,
@@ -313,6 +336,9 @@ async fn complete_response(
     let start = Instant::now();
     let req_type = "chat_completion";
     let provider_name = guess_provider(&model);
+    let err_workflow_id = ctx.workflow_id.clone();
+    let err_bolt_id = ctx.bolt_id.clone();
+    let err_phase = ctx.phase.clone();
 
     state.metrics.inc_requests(&provider_name, &model, req_type);
 
@@ -435,6 +461,17 @@ async fn complete_response(
                 pii_mapping,
                 moderation_scores,
                 caveman_input,
+            )
+            .with_aidlc(
+                final_ctx.workflow_id.clone(),
+                final_ctx.bolt_id.clone(),
+                final_ctx.phase.clone(),
+            );
+            state.metrics.record_aidlc_usage(
+                final_ctx.workflow_id.as_deref(),
+                final_ctx.bolt_id.as_deref(),
+                final_ctx.phase.as_deref(),
+                entry.cost_usd,
             );
 
             let state_clone = state.clone();
@@ -509,6 +546,14 @@ async fn complete_response(
                     );
                 }
             }
+            if let Some(warning) = final_ctx.headers.get("x-aidlc-budget-warning") {
+                if let Ok(val) = axum::http::header::HeaderValue::from_str(warning) {
+                    response.headers_mut().insert(
+                        axum::http::header::HeaderName::from_static("x-aidlc-budget-warning"),
+                        val,
+                    );
+                }
+            }
             response
         }
         Ok((pylos_core::domain::request::PylosResponse::Image(resp), _)) => {
@@ -579,7 +624,8 @@ async fn complete_response(
                 None,
                 None,
                 caveman_input,
-            );
+            )
+            .with_aidlc(err_workflow_id, err_bolt_id, err_phase);
             let state_clone = state.clone();
             tokio::spawn(async move {
                 state_clone.log_store.push(entry).await;
@@ -805,6 +851,17 @@ async fn stream_response(
                         pii_mapping,
                         moderation_scores,
                         caveman_input.clone(),
+                    )
+                    .with_aidlc(
+                        final_ctx_clone.workflow_id.clone(),
+                        final_ctx_clone.bolt_id.clone(),
+                        final_ctx_clone.phase.clone(),
+                    );
+                    state_for_log.metrics.record_aidlc_usage(
+                        final_ctx_clone.workflow_id.as_deref(),
+                        final_ctx_clone.bolt_id.as_deref(),
+                        final_ctx_clone.phase.as_deref(),
+                        entry.cost_usd,
                     );
                     state_for_log.log_store.push(entry).await;
                 }
