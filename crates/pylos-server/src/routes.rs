@@ -321,6 +321,20 @@ pub fn create_router_with_mnemosyne(state: AppState, mnemosyne_client: Mnemosyne
             "/api/v1/fleet/models/evaluate",
             post(section9::evaluate_gpu_models),
         )
+        .route("/api/v1/mcp/approvals", get(section9::list_tool_approvals))
+        .route(
+            "/api/v1/mcp/approvals/{approval_id}",
+            get(section9::get_tool_approval),
+        )
+        .route(
+            "/api/v1/mcp/approvals/{approval_id}/approve",
+            post(section9::approve_tool_call),
+        )
+        .route(
+            "/api/v1/mcp/approvals/{approval_id}/reject",
+            post(section9::reject_tool_call),
+        )
+        .route("/api/v1/mcp/audit", get(section9::list_mcp_audit))
         .layer(middleware::from_fn(section9::amaraki_auth_middleware));
 
     Router::new()

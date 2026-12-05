@@ -1,8 +1,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use pylos_core::domain::mcp_server::{McpServer, McpServerStatus, McpTool, McpToolCallResult};
+use pylos_core::domain::mcp_server::{
+    McpServer, McpServerStatus, McpTool, McpToolAnnotations, McpToolCallResult, ToolRiskLevel,
+};
 use pylos_core::domain::openai::Tool;
+use pylos_core::domain::organization::ToolPolicy;
 use pylos_core::error::PylosError;
 use serde_json::Value;
 use tokio::sync::RwLock;
@@ -18,11 +21,19 @@ struct RegisteredServer {
     tools: Vec<McpTool>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ToolRiskOverride {
+    pub risk_level: Option<ToolRiskLevel>,
+    pub require_approval: Option<bool>,
+}
+
 #[derive(Clone)]
 pub struct McpToolRegistry {
     servers: Arc<RwLock<HashMap<String, RegisteredServer>>>,
     // Mapping tool_name -> server_id
     tool_index: Arc<RwLock<HashMap<String, String>>>,
+    // Risk/HITL overrides from `tool-policies` (#252)
+    tool_risk_overrides: Arc<RwLock<HashMap<String, ToolRiskOverride>>>,
 }
 
 impl Default for McpToolRegistry {
@@ -36,7 +47,91 @@ impl McpToolRegistry {
         Self {
             servers: Arc::new(RwLock::new(HashMap::new())),
             tool_index: Arc::new(RwLock::new(HashMap::new())),
+            tool_risk_overrides: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    /// Override risk level or HITL requirement for a specific tool (from `tool-policies`).
+    pub async fn set_tool_policy_override(
+        &self,
+        tool_name: &str,
+        risk_level: Option<ToolRiskLevel>,
+        require_approval: Option<bool>,
+    ) {
+        self.tool_risk_overrides.write().await.insert(
+            tool_name.to_string(),
+            ToolRiskOverride {
+                risk_level,
+                require_approval,
+            },
+        );
+    }
+
+    /// Sync active `ToolPolicy` rules into the registry's risk override table.
+    pub async fn sync_tool_policies(&self, policies: &[ToolPolicy]) {
+        let mut guard = self.tool_risk_overrides.write().await;
+        guard.clear();
+        for policy in policies {
+            if !policy.is_active {
+                continue;
+            }
+            let parsed_risk = policy.risk_level.as_deref().and_then(ToolRiskLevel::parse);
+            if parsed_risk.is_some() || policy.require_approval.is_some() {
+                let ov = ToolRiskOverride {
+                    risk_level: parsed_risk,
+                    require_approval: policy.require_approval,
+                };
+                // Match by policy.name (tool name) or policy.tool_type if distinct
+                guard.insert(policy.name.clone(), ov.clone());
+                if !policy.tool_type.is_empty() && policy.tool_type != "mcp" {
+                    guard.insert(policy.tool_type.clone(), ov);
+                }
+            }
+        }
+    }
+
+    /// Returns the effective `(ToolRiskLevel, requires_hitl)` for a tool,
+    /// combining MCP `annotations` with `tool-policies` overrides.
+    pub async fn get_tool_risk(&self, name: &str) -> (ToolRiskLevel, bool) {
+        let base_risk = if name == WEB_FETCH_TOOL_NAME {
+            web_fetch_tool_def().risk_level()
+        } else {
+            let server_id = self.tool_index.read().await.get(name).cloned();
+            if let Some(sid) = server_id {
+                let servers_guard = self.servers.read().await;
+                servers_guard
+                    .get(&sid)
+                    .and_then(|reg| reg.tools.iter().find(|t| t.name == name))
+                    .map(|t| t.risk_level())
+                    .unwrap_or(ToolRiskLevel::ReadOnly)
+            } else {
+                ToolRiskLevel::ReadOnly
+            }
+        };
+
+        let overrides = self.tool_risk_overrides.read().await;
+        if let Some(ov) = overrides.get(name).or_else(|| overrides.get("*")) {
+            let effective_risk = ov.risk_level.unwrap_or(base_risk);
+            let requires_hitl = ov
+                .require_approval
+                .unwrap_or_else(|| effective_risk.requires_hitl());
+            return (effective_risk, requires_hitl);
+        }
+
+        (base_risk, base_risk.requires_hitl())
+    }
+
+    /// Returns the stored MCP annotations for a tool, if any.
+    pub async fn get_tool_annotations(&self, name: &str) -> Option<McpToolAnnotations> {
+        if name == WEB_FETCH_TOOL_NAME {
+            return web_fetch_tool_def().annotations;
+        }
+        let server_id = self.tool_index.read().await.get(name).cloned()?;
+        let servers_guard = self.servers.read().await;
+        servers_guard
+            .get(&server_id)
+            .and_then(|reg| reg.tools.iter().find(|t| t.name == name))
+            .and_then(|t| t.annotations.clone())
     }
 
     /// Synchronise un serveur MCP : s'il est actif, initialise le transport et découvre ses outils.
@@ -277,5 +372,76 @@ mod tests {
             Some(&tool1_slice),
             Some(&tool1_slice)
         ));
+    }
+
+    #[test]
+    fn test_mcp_tool_risk_classification() {
+        let base = McpTool {
+            name: "t".to_string(),
+            description: None,
+            input_schema: serde_json::json!({}),
+            server_id: None,
+            annotations: None,
+        };
+        assert_eq!(base.risk_level(), ToolRiskLevel::ReadOnly);
+
+        let mut destructive = base.clone();
+        destructive.annotations = Some(McpToolAnnotations {
+            read_only_hint: Some(false),
+            destructive_hint: Some(true),
+            idempotent_hint: Some(false),
+        });
+        assert_eq!(destructive.risk_level(), ToolRiskLevel::Destructive);
+        assert!(destructive.risk_level().requires_hitl());
+
+        let mut mutate = base.clone();
+        mutate.annotations = Some(McpToolAnnotations {
+            read_only_hint: Some(false),
+            destructive_hint: Some(false),
+            idempotent_hint: Some(true),
+        });
+        assert_eq!(mutate.risk_level(), ToolRiskLevel::Mutate);
+        assert!(mutate.risk_level().requires_hitl());
+
+        let mut readonly = base;
+        readonly.annotations = Some(McpToolAnnotations {
+            read_only_hint: Some(true),
+            destructive_hint: Some(false),
+            idempotent_hint: Some(true),
+        });
+        assert_eq!(readonly.risk_level(), ToolRiskLevel::ReadOnly);
+        assert!(!readonly.risk_level().requires_hitl());
+    }
+
+    #[tokio::test]
+    async fn test_tool_policy_overrides_in_registry() {
+        let registry = McpToolRegistry::new();
+        // web_fetch defaults to ReadOnly
+        assert_eq!(
+            registry.get_tool_risk(WEB_FETCH_TOOL_NAME).await,
+            (ToolRiskLevel::ReadOnly, false)
+        );
+
+        // Override via ToolPolicy
+        let policy = ToolPolicy {
+            id: "tp-1".to_string(),
+            name: WEB_FETCH_TOOL_NAME.to_string(),
+            description: None,
+            tool_type: "mcp".to_string(),
+            allowed_providers: vec![],
+            allowed_models: vec![],
+            max_tokens_per_call: None,
+            max_calls_per_minute: None,
+            risk_level: Some("destructive".to_string()),
+            require_approval: Some(true),
+            is_active: true,
+            created_at: 0,
+            updated_at: 0,
+        };
+        registry.sync_tool_policies(&[policy]).await;
+        assert_eq!(
+            registry.get_tool_risk(WEB_FETCH_TOOL_NAME).await,
+            (ToolRiskLevel::Destructive, true)
+        );
     }
 }

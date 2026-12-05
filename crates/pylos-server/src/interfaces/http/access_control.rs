@@ -898,6 +898,10 @@ pub struct CreateToolPolicyRequest {
     pub allowed_providers: Vec<String>,
     pub max_tokens_per_call: Option<i64>,
     pub max_calls_per_minute: Option<i64>,
+    #[serde(default)]
+    pub risk_level: Option<String>,
+    #[serde(default)]
+    pub require_approval: Option<bool>,
     #[serde(default = "default_true")]
     pub is_active: bool,
 }
@@ -911,6 +915,8 @@ pub struct UpdateToolPolicyRequest {
     pub allowed_providers: Option<Vec<String>>,
     pub max_tokens_per_call: Option<Option<i64>>,
     pub max_calls_per_minute: Option<Option<i64>>,
+    pub risk_level: Option<Option<String>>,
+    pub require_approval: Option<Option<bool>>,
     pub is_active: Option<bool>,
 }
 
@@ -943,12 +949,19 @@ pub async fn create_tool_policy(
         allowed_providers: req.allowed_providers,
         max_tokens_per_call: req.max_tokens_per_call,
         max_calls_per_minute: req.max_calls_per_minute,
+        risk_level: req.risk_level,
+        require_approval: req.require_approval,
         is_active: req.is_active,
         created_at: now,
         updated_at: now,
     };
     match state.org_store.upsert_tool_policy(&tp).await {
-        Ok(()) => (StatusCode::CREATED, Json(json!(tp))).into_response(),
+        Ok(()) => {
+            if let Ok(policies) = state.org_store.list_tool_policies().await {
+                state.mcp_registry.sync_tool_policies(&policies).await;
+            }
+            (StatusCode::CREATED, Json(json!(tp))).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -997,12 +1010,23 @@ pub async fn update_tool_policy(
     if let Some(cpm) = req.max_calls_per_minute {
         tp.max_calls_per_minute = cpm;
     }
+    if let Some(rl) = req.risk_level {
+        tp.risk_level = rl;
+    }
+    if let Some(ra) = req.require_approval {
+        tp.require_approval = ra;
+    }
     if let Some(active) = req.is_active {
         tp.is_active = active;
     }
     tp.updated_at = now_ms();
     match state.org_store.upsert_tool_policy(&tp).await {
-        Ok(()) => Json(json!(tp)).into_response(),
+        Ok(()) => {
+            if let Ok(policies) = state.org_store.list_tool_policies().await {
+                state.mcp_registry.sync_tool_policies(&policies).await;
+            }
+            Json(json!(tp)).into_response()
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": e.to_string() })),
@@ -1017,6 +1041,9 @@ pub async fn delete_tool_policy(
 ) -> impl IntoResponse {
     match state.org_store.delete_tool_policy(&id).await {
         Ok(true) => {
+            if let Ok(policies) = state.org_store.list_tool_policies().await {
+                state.mcp_registry.sync_tool_policies(&policies).await;
+            }
             Json(json!({ "message": format!("Tool policy '{}' deleted", id) })).into_response()
         }
         Ok(false) => (

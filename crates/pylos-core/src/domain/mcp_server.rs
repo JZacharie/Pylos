@@ -65,6 +65,50 @@ impl McpServer {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolAnnotations {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only_hint: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destructive_hint: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotent_hint: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolRiskLevel {
+    ReadOnly,
+    Mutate,
+    Destructive,
+}
+
+impl ToolRiskLevel {
+    pub fn requires_hitl(&self) -> bool {
+        matches!(self, Self::Mutate | Self::Destructive)
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "read_only" | "readonly" | "read" => Some(Self::ReadOnly),
+            "mutate" | "write" => Some(Self::Mutate),
+            "destructive" | "delete" => Some(Self::Destructive),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ToolRiskLevel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ReadOnly => write!(f, "read_only"),
+            Self::Mutate => write!(f, "mutate"),
+            Self::Destructive => write!(f, "destructive"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct McpTool {
     pub name: String,
@@ -73,6 +117,26 @@ pub struct McpTool {
     pub input_schema: serde_json::Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<McpToolAnnotations>,
+}
+
+impl McpTool {
+    /// Classify tool risk from MCP annotations (`destructiveHint` > `readOnlyHint` > default `ReadOnly`).
+    pub fn risk_level(&self) -> ToolRiskLevel {
+        if let Some(ref ann) = self.annotations {
+            if ann.destructive_hint == Some(true) {
+                return ToolRiskLevel::Destructive;
+            }
+            if ann.read_only_hint == Some(false) {
+                return ToolRiskLevel::Mutate;
+            }
+            if ann.read_only_hint == Some(true) {
+                return ToolRiskLevel::ReadOnly;
+            }
+        }
+        ToolRiskLevel::ReadOnly
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

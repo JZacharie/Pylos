@@ -1,18 +1,23 @@
 use axum::{
     extract::{Extension, State},
-    http::StatusCode,
-    response::IntoResponse,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
     Json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::middleware::virtual_key::VirtualKeyInfo;
 use crate::state::AppState;
-use pylos_core::domain::mcp_server::{
-    McpServer, McpServerStatus, McpServerType, McpTransportConfig,
+use pylos_application::{
+    emit_mcp_audit_and_span, hash_tool_args, summarize_tool_args, PendingApprovalSummary,
 };
+use pylos_core::domain::mcp_server::{
+    McpServer, McpServerStatus, McpServerType, McpTransportConfig, ToolRiskLevel,
+};
+use pylos_core::domain::section9::{ApprovalStatus, PendingToolApproval, Section9Repository};
 
 #[derive(Debug, Deserialize)]
 pub struct CreateMcpServerRequest {
@@ -286,6 +291,145 @@ pub struct CallToolRequest {
     pub name: String,
     #[serde(default)]
     pub arguments: Value,
+    #[serde(default)]
+    pub approval_token: Option<String>,
+    #[serde(default)]
+    pub workflow_id: Option<String>,
+    #[serde(default)]
+    pub bolt_id: Option<String>,
+}
+
+pub fn hitl_is_enabled() -> bool {
+    std::env::var("PYLOS_HITL_ENABLED")
+        .map(|v| v != "false" && v != "0")
+        .unwrap_or(true)
+}
+
+pub enum HitlGateOutcome {
+    Allow {
+        approval_id: Option<String>,
+        risk_level: ToolRiskLevel,
+    },
+    Blocked(Response),
+}
+
+/// Shared HITL gate for `/mcp/tools/call` and `/mcp/{server}/{path}` proxy (#252).
+#[allow(clippy::too_many_arguments)]
+pub async fn evaluate_hitl_gate(
+    state: &AppState,
+    tool_name: &str,
+    arguments: &Value,
+    actor: &str,
+    approval_token: Option<&str>,
+    workflow_id: Option<&str>,
+    bolt_id: Option<&str>,
+) -> HitlGateOutcome {
+    let (risk_level, requires_hitl) = state.mcp_registry.get_tool_risk(tool_name).await;
+    if !hitl_is_enabled() || !requires_hitl {
+        return HitlGateOutcome::Allow {
+            approval_id: None,
+            risk_level,
+        };
+    }
+
+    let args_hash = hash_tool_args(arguments);
+    let args_summary = summarize_tool_args(arguments);
+    let repo: Arc<dyn Section9Repository> = state.section9_store.clone();
+
+    if let Some(token) = approval_token {
+        match repo
+            .consume_approval_token(token, tool_name, &args_hash)
+            .await
+        {
+            Ok(Some(consumed)) => {
+                return HitlGateOutcome::Allow {
+                    approval_id: Some(consumed.approval_id),
+                    risk_level,
+                };
+            }
+            _ => {
+                emit_mcp_audit_and_span(
+                    Some(&repo),
+                    actor,
+                    tool_name,
+                    &args_hash,
+                    "denied",
+                    None,
+                    workflow_id,
+                    bolt_id,
+                    risk_level,
+                    0,
+                    "invalid_approval_token",
+                )
+                .await;
+                return HitlGateOutcome::Blocked(
+                    (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({
+                            "error": format!("Invalid, expired, or mismatched approval_token for tool '{tool_name}'"),
+                            "status": "denied"
+                        })),
+                    )
+                        .into_response(),
+                );
+            }
+        }
+    }
+
+    let approval_id = format!("apr-{:016x}", fastrand::u64(..));
+    let now = now_ms();
+    let pending = PendingToolApproval {
+        approval_id: approval_id.clone(),
+        tool_name: tool_name.to_string(),
+        risk_level,
+        args_hash: args_hash.clone(),
+        args_summary: args_summary.clone(),
+        actor: actor.to_string(),
+        workflow_id: workflow_id.map(|s| s.to_string()),
+        bolt_id: bolt_id.map(|s| s.to_string()),
+        status: ApprovalStatus::Pending,
+        approval_token: None,
+        decided_by: None,
+        decision_reason: None,
+        created_at: now,
+        updated_at: now,
+        expires_at: now + 15 * 60 * 1000,
+    };
+    let _ = repo.create_tool_approval(&pending).await;
+
+    emit_mcp_audit_and_span(
+        Some(&repo),
+        actor,
+        tool_name,
+        &args_hash,
+        "pending_approval",
+        Some(&approval_id),
+        workflow_id,
+        bolt_id,
+        risk_level,
+        0,
+        "pending_approval",
+    )
+    .await;
+
+    let summary = PendingApprovalSummary {
+        approval_id,
+        tool_name: tool_name.to_string(),
+        risk_level,
+        args_hash,
+        args_summary,
+    };
+
+    HitlGateOutcome::Blocked(
+        (
+            StatusCode::ACCEPTED,
+            Json(json!({
+                "status": "pending_approval",
+                "pending_approval": summary,
+            })),
+        )
+            .into_response(),
+    )
 }
 
 /// Endpoint S-MCP-04: GET /mcp/tools/list
@@ -306,17 +450,71 @@ pub async fn list_tools_endpoint(
 }
 
 /// Endpoint POST /mcp/tools/call
-/// Exécute un outil MCP ou built-in
+/// Exécute un outil MCP ou built-in (avec gate HITL & audit OTLP/SQL #252)
 pub async fn call_tool_endpoint(
     State(state): State<AppState>,
     vk_info: Option<Extension<Option<VirtualKeyInfo>>>,
+    headers: HeaderMap,
     Json(req): Json<CallToolRequest>,
 ) -> impl IntoResponse {
-    let (allowed, denied) = match vk_info.and_then(|Extension(vk)| vk) {
+    let start = Instant::now();
+    let vk_opt = vk_info.and_then(|Extension(vk)| vk);
+    let actor = vk_opt
+        .as_ref()
+        .map(|vk| vk.id.clone())
+        .unwrap_or_else(|| "anonymous".to_string());
+    let (allowed, denied) = match vk_opt {
         Some(vk) => (vk.allowed_tools, vk.denied_tools),
         None => (None, None),
     };
-    match state
+
+    let approval_token = req.approval_token.clone().or_else(|| {
+        headers
+            .get("x-approval-token")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string())
+    });
+    let workflow_id = req.workflow_id.clone().or_else(|| {
+        headers
+            .get("x-workflow-id")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string())
+    });
+    let bolt_id = req.bolt_id.clone().or_else(|| {
+        headers
+            .get("x-bolt-id")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string())
+    });
+
+    let args_hash = hash_tool_args(&req.arguments);
+    let repo: Arc<dyn Section9Repository> = state.section9_store.clone();
+
+    let (approval_id, risk_level) = match evaluate_hitl_gate(
+        &state,
+        &req.name,
+        &req.arguments,
+        &actor,
+        approval_token.as_deref(),
+        workflow_id.as_deref(),
+        bolt_id.as_deref(),
+    )
+    .await
+    {
+        HitlGateOutcome::Allow {
+            approval_id,
+            risk_level,
+        } => (approval_id, risk_level),
+        HitlGateOutcome::Blocked(resp) => return resp,
+    };
+
+    let decision = if approval_id.is_some() {
+        "approved"
+    } else {
+        "allow"
+    };
+
+    let res = state
         .mcp_registry
         .execute_tool(
             &req.name,
@@ -324,18 +522,75 @@ pub async fn call_tool_endpoint(
             allowed.as_deref(),
             denied.as_deref(),
         )
-        .await
-    {
-        Ok(res) => (StatusCode::OK, Json(json!(res))).into_response(),
-        Err(e) => match &e {
-            pylos_core::error::PylosError::NotFound(msg) => not_found(msg.clone()).into_response(),
-            pylos_core::error::PylosError::Unauthorized(msg) => {
-                (StatusCode::FORBIDDEN, Json(json!({"error": msg}))).into_response()
-            }
-            pylos_core::error::PylosError::InvalidRequest(msg) => {
-                (StatusCode::BAD_REQUEST, Json(json!({"error": msg}))).into_response()
-            }
-            _ => internal_err(e.to_string()).into_response(),
-        },
+        .await;
+    let latency_ms = start.elapsed().as_millis() as u64;
+
+    match res {
+        Ok(call_res) => {
+            let status = if call_res.is_error {
+                "tool_error"
+            } else {
+                "ok"
+            };
+            emit_mcp_audit_and_span(
+                Some(&repo),
+                &actor,
+                &req.name,
+                &args_hash,
+                decision,
+                approval_id.as_deref(),
+                workflow_id.as_deref(),
+                bolt_id.as_deref(),
+                risk_level,
+                latency_ms,
+                status,
+            )
+            .await;
+            (StatusCode::OK, Json(json!(call_res))).into_response()
+        }
+        Err(e) => {
+            let (status_code, status_str, resp) = match &e {
+                pylos_core::error::PylosError::NotFound(msg) => (
+                    StatusCode::NOT_FOUND,
+                    "not_found",
+                    not_found(msg.clone()).into_response(),
+                ),
+                pylos_core::error::PylosError::Unauthorized(msg) => (
+                    StatusCode::FORBIDDEN,
+                    "forbidden",
+                    (StatusCode::FORBIDDEN, Json(json!({"error": msg}))).into_response(),
+                ),
+                pylos_core::error::PylosError::InvalidRequest(msg) => (
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    (StatusCode::BAD_REQUEST, Json(json!({"error": msg}))).into_response(),
+                ),
+                _ => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "error",
+                    internal_err(e.to_string()).into_response(),
+                ),
+            };
+            let _ = status_code;
+            emit_mcp_audit_and_span(
+                Some(&repo),
+                &actor,
+                &req.name,
+                &args_hash,
+                if status_str == "forbidden" {
+                    "denied"
+                } else {
+                    decision
+                },
+                approval_id.as_deref(),
+                workflow_id.as_deref(),
+                bolt_id.as_deref(),
+                risk_level,
+                latency_ms,
+                status_str,
+            )
+            .await;
+            resp
+        }
     }
 }

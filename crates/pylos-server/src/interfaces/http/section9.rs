@@ -1,21 +1,51 @@
 use axum::{
     body::Body,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, Request, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     Json,
 };
-use pylos_application::CelRoutingRule;
+use pylos_application::{hash_tool_args, record_section9_audit_span, CelRoutingRule};
 use pylos_core::domain::config::{EnvVar, VirtualKeyConfig, VkProviderConfig};
 use pylos_core::domain::logging::{now_ms, LogFilter};
-use pylos_core::domain::section9::{AgentKeyAllocation, GpuPilotingPolicy, Section9Repository};
+use pylos_core::domain::section9::{
+    AgentKeyAllocation, ApprovalStatus, GpuPilotingPolicy, McpAuditEntry, McpAuditFilter,
+    Section9Repository,
+};
 use pylos_core::domain::virtual_key::VirtualKey;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::state::AppState;
+
+async fn audit_section9_mutation(
+    state: &AppState,
+    action: &str,
+    args: &serde_json::Value,
+    decision: &str,
+    status: &str,
+    latency_ms: u64,
+    approval_id: Option<&str>,
+) {
+    let args_hash = hash_tool_args(args);
+    record_section9_audit_span(action, "amaraki", &args_hash, decision, status, latency_ms);
+    let entry = McpAuditEntry {
+        id: format!("aud-{:016x}", fastrand::u64(..)),
+        actor: "amaraki".to_string(),
+        tool_name: format!("section9.{action}"),
+        args_hash,
+        decision: decision.to_string(),
+        approval_id: approval_id.map(|s| s.to_string()),
+        workflow_id: None,
+        bolt_id: None,
+        latency_ms,
+        status: status.to_string(),
+        created_at: now_ms(),
+    };
+    let _ = state.section9_store.append_mcp_audit(&entry).await;
+}
 
 static KEY_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -271,6 +301,21 @@ pub async fn provision_agent_key(
             .into_response();
     }
 
+    audit_section9_mutation(
+        &state,
+        "provision_agent_key",
+        &serde_json::json!({
+            "agent_id": req.agent_id,
+            "sensitivity_level": allocation.sensitivity_level,
+            "monthly_token_budget": allocation.monthly_token_budget
+        }),
+        "allow",
+        "ok",
+        0,
+        None,
+    )
+    .await;
+
     (
         StatusCode::CREATED,
         Json(serde_json::json!({
@@ -358,6 +403,16 @@ pub async fn reload_cel_rules(
     }
     let count = rules.len();
     state.cel_router.reload_rules(rules).await;
+    audit_section9_mutation(
+        &state,
+        "reload_cel_rules",
+        &serde_json::json!({ "rule_count": count }),
+        "allow",
+        "ok",
+        0,
+        None,
+    )
+    .await;
     (
         StatusCode::OK,
         Json(serde_json::json!({
@@ -432,6 +487,16 @@ pub async fn update_gpu_model_policy(
         )
             .into_response();
     }
+    audit_section9_mutation(
+        &state,
+        "update_gpu_model_policy",
+        &serde_json::json!(&policy),
+        "allow",
+        "ok",
+        0,
+        None,
+    )
+    .await;
     (
         StatusCode::OK,
         Json(serde_json::json!({
@@ -528,4 +593,220 @@ pub async fn evaluate_gpu_models(
         }),
     )
         .into_response()
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// HITL Approvals & Immutable MCP Audit Trail (#252)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+pub struct ListApprovalsQuery {
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ApprovalDecisionRequest {
+    pub decided_by: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListMcpAuditQuery {
+    pub tool_name: Option<String>,
+    pub actor: Option<String>,
+    pub workflow_id: Option<String>,
+    pub limit: Option<usize>,
+}
+
+/// GET /api/v1/mcp/approvals
+pub async fn list_tool_approvals(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ListApprovalsQuery>,
+) -> impl IntoResponse {
+    if !check_amaraki_auth(&headers) {
+        return unauthorized_response();
+    }
+    let status = q.status.as_deref().map(ApprovalStatus::parse);
+    match state.section9_store.list_tool_approvals(status).await {
+        Ok(approvals) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "approvals": approvals })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// GET /api/v1/mcp/approvals/{approval_id}
+pub async fn get_tool_approval(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(approval_id): Path<String>,
+) -> impl IntoResponse {
+    if !check_amaraki_auth(&headers) {
+        return unauthorized_response();
+    }
+    match state.section9_store.get_tool_approval(&approval_id).await {
+        Ok(Some(approval)) => (StatusCode::OK, Json(approval)).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": format!("Approval '{approval_id}' not found") })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// POST /api/v1/mcp/approvals/{approval_id}/approve
+pub async fn approve_tool_call(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(approval_id): Path<String>,
+    body: Option<Json<ApprovalDecisionRequest>>,
+) -> impl IntoResponse {
+    if !check_amaraki_auth(&headers) {
+        return unauthorized_response();
+    }
+    let start = Instant::now();
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let approval_token = format!(
+        "aprtok-{:016x}{:016x}",
+        fastrand::u64(..),
+        fastrand::u64(..)
+    );
+    let decided_by = req.decided_by.as_deref().or(Some("amaraki"));
+
+    match state
+        .section9_store
+        .approve_tool_call(
+            &approval_id,
+            &approval_token,
+            decided_by,
+            req.reason.as_deref(),
+        )
+        .await
+    {
+        Ok(approval) => {
+            audit_section9_mutation(
+                &state,
+                "approve_tool_call",
+                &serde_json::json!({
+                    "approval_id": approval_id,
+                    "decided_by": decided_by,
+                }),
+                "approved",
+                "ok",
+                start.elapsed().as_millis() as u64,
+                Some(&approval.approval_id),
+            )
+            .await;
+            (StatusCode::OK, Json(approval)).into_response()
+        }
+        Err(pylos_core::error::PylosError::NotFound(msg)) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response(),
+        Err(pylos_core::error::PylosError::InvalidRequest(msg)) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// POST /api/v1/mcp/approvals/{approval_id}/reject
+pub async fn reject_tool_call(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(approval_id): Path<String>,
+    body: Option<Json<ApprovalDecisionRequest>>,
+) -> impl IntoResponse {
+    if !check_amaraki_auth(&headers) {
+        return unauthorized_response();
+    }
+    let start = Instant::now();
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let decided_by = req.decided_by.as_deref().or(Some("amaraki"));
+
+    match state
+        .section9_store
+        .reject_tool_call(&approval_id, decided_by, req.reason.as_deref())
+        .await
+    {
+        Ok(approval) => {
+            audit_section9_mutation(
+                &state,
+                "reject_tool_call",
+                &serde_json::json!({
+                    "approval_id": approval_id,
+                    "decided_by": decided_by,
+                }),
+                "rejected",
+                "ok",
+                start.elapsed().as_millis() as u64,
+                Some(&approval.approval_id),
+            )
+            .await;
+            (StatusCode::OK, Json(approval)).into_response()
+        }
+        Err(pylos_core::error::PylosError::NotFound(msg)) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response(),
+        Err(pylos_core::error::PylosError::InvalidRequest(msg)) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// GET /api/v1/mcp/audit
+pub async fn list_mcp_audit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ListMcpAuditQuery>,
+) -> impl IntoResponse {
+    if !check_amaraki_auth(&headers) {
+        return unauthorized_response();
+    }
+    let filter = McpAuditFilter {
+        tool_name: q.tool_name,
+        actor: q.actor,
+        workflow_id: q.workflow_id,
+        limit: Some(q.limit.unwrap_or(100).min(500)),
+    };
+    match state.section9_store.list_mcp_audit(&filter).await {
+        Ok(entries) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "entries": entries })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }

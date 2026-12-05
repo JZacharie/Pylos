@@ -5,11 +5,24 @@ use axum::{
     Json,
 };
 use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+use std::time::Instant;
 
+use crate::mcp::{evaluate_hitl_gate, HitlGateOutcome};
 use crate::state::AppState;
+use pylos_application::emit_mcp_audit_and_span;
+use pylos_core::domain::mcp_server::ToolRiskLevel;
+use pylos_core::domain::section9::Section9Repository;
+
+fn sha256_bytes(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
 
 /// Proxy handler: transfère la requête au serveur MCP cible
-/// après validation des droits (Virtual Key ou Team).
+/// après validation des droits (Virtual Key ou Team), gate HITL et audit OTLP/SQL (#252).
 pub async fn mcp_proxy_handler(
     State(state): State<AppState>,
     Path((server_name, path)): Path<(String, String)>,
@@ -17,6 +30,48 @@ pub async fn mcp_proxy_handler(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> impl IntoResponse {
+    let start = Instant::now();
+    let repo: Arc<dyn Section9Repository> = state.section9_store.clone();
+    let full_path = if path.starts_with('/') {
+        path.clone()
+    } else {
+        format!("/{path}")
+    };
+
+    // Detect JSON-RPC tools/call to apply HITL gate & precise tool_name auditing
+    let rpc_json = serde_json::from_slice::<serde_json::Value>(&body).ok();
+    let rpc_tool_call = rpc_json.as_ref().and_then(|v| {
+        if v.get("method").and_then(|m| m.as_str()) == Some("tools/call") {
+            let params = v.get("params")?;
+            let name = params.get("name")?.as_str()?.to_string();
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            Some((name, args))
+        } else {
+            None
+        }
+    });
+    let audit_tool_name = rpc_tool_call
+        .as_ref()
+        .map(|(n, _)| n.clone())
+        .unwrap_or_else(|| format!("proxy:{server_name}:{full_path}"));
+    let args_hash = sha256_bytes(&body);
+
+    let approval_token = headers
+        .get("x-approval-token")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let workflow_id = headers
+        .get("x-workflow-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let bolt_id = headers
+        .get("x-bolt-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
     // 1. Extraire l'authentification
     let token = headers
         .get("Authorization")
@@ -29,6 +84,20 @@ pub async fn mcp_proxy_handler(
         // Check dans le registre mémoire (rate limit)
         if let Err(msg) = state.vk_registry.check_and_increment(t).await {
             tracing::warn!(key = %t, error = %msg, "MCP proxy rate limit exceeded");
+            emit_mcp_audit_and_span(
+                Some(&repo),
+                t,
+                &audit_tool_name,
+                &args_hash,
+                "rate_limited",
+                None,
+                workflow_id.as_deref(),
+                bolt_id.as_deref(),
+                ToolRiskLevel::ReadOnly,
+                start.elapsed().as_millis() as u64,
+                "rate_limited",
+            )
+            .await;
             return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error": msg}))).into_response();
         }
         // Récupérer l'ID DB depuis le store
@@ -44,6 +113,10 @@ pub async fn mcp_proxy_handler(
         .get("X-Team-Id")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
+    let actor = virtual_key_id
+        .clone()
+        .or_else(|| team_id.clone())
+        .unwrap_or_else(|| "anonymous".to_string());
 
     // 2. Chercher le serveur MCP actif correspondant
     let servers = state.mcp_server_store.list().await.unwrap_or_default();
@@ -63,12 +136,49 @@ pub async fn mcp_proxy_handler(
     let srv = match server {
         Some(s) => s,
         None => {
+            emit_mcp_audit_and_span(
+                Some(&repo),
+                &actor,
+                &audit_tool_name,
+                &args_hash,
+                "denied",
+                None,
+                workflow_id.as_deref(),
+                bolt_id.as_deref(),
+                ToolRiskLevel::ReadOnly,
+                start.elapsed().as_millis() as u64,
+                "forbidden",
+            )
+            .await;
             return (
                 StatusCode::FORBIDDEN,
                 Json(json!({"error": "No active MCP server found for this key/team"})),
             )
                 .into_response();
         }
+    };
+
+    // 2b. HITL Gate if JSON-RPC tools/call targets a mutate/destructive tool (#252)
+    let (approval_id, risk_level) = if let Some((ref tool_name, ref tool_args)) = rpc_tool_call {
+        match evaluate_hitl_gate(
+            &state,
+            tool_name,
+            tool_args,
+            &actor,
+            approval_token.as_deref(),
+            workflow_id.as_deref(),
+            bolt_id.as_deref(),
+        )
+        .await
+        {
+            HitlGateOutcome::Allow {
+                approval_id,
+                risk_level,
+            } => (approval_id, risk_level),
+            HitlGateOutcome::Blocked(resp) => return resp,
+        }
+    } else {
+        (None, ToolRiskLevel::ReadOnly)
     };
 
     // 3. Forwarder la requête
@@ -79,11 +189,6 @@ pub async fn mcp_proxy_handler(
         )
     });
 
-    let full_path = if path.starts_with('/') {
-        path.clone()
-    } else {
-        format!("/{path}")
-    };
     let full_url = format!("{}{}", target_url.trim_end_matches('/'), full_path);
 
     let client = reqwest::Client::new();
@@ -109,6 +214,12 @@ pub async fn mcp_proxy_handler(
     if !body.is_empty() {
         proxy_req = proxy_req.body(body.to_vec());
     }
+
+    let decision = if approval_id.is_some() {
+        "approved"
+    } else {
+        "allow"
+    };
 
     match proxy_req.send().await {
         Ok(resp) => {
@@ -138,10 +249,40 @@ pub async fn mcp_proxy_handler(
                 }
             }
 
+            let status_str = format!("http_{status_code}");
+            emit_mcp_audit_and_span(
+                Some(&repo),
+                &actor,
+                &audit_tool_name,
+                &args_hash,
+                decision,
+                approval_id.as_deref(),
+                workflow_id.as_deref(),
+                bolt_id.as_deref(),
+                risk_level,
+                start.elapsed().as_millis() as u64,
+                &status_str,
+            )
+            .await;
+
             response
         }
         Err(e) => {
             tracing::warn!(server = %server_name, error = %e, "MCP proxy request failed");
+            emit_mcp_audit_and_span(
+                Some(&repo),
+                &actor,
+                &audit_tool_name,
+                &args_hash,
+                decision,
+                approval_id.as_deref(),
+                workflow_id.as_deref(),
+                bolt_id.as_deref(),
+                risk_level,
+                start.elapsed().as_millis() as u64,
+                "bad_gateway",
+            )
+            .await;
             (
                 StatusCode::BAD_GATEWAY,
                 Json(json!({

@@ -1,4 +1,6 @@
-use pylos_core::domain::mcp_server::{McpContentItem, McpTool, McpToolCallResult};
+use pylos_core::domain::mcp_server::{
+    McpContentItem, McpTool, McpToolAnnotations, McpToolCallResult,
+};
 use pylos_core::error::PylosError;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -49,6 +51,11 @@ pub fn web_fetch_tool_def() -> McpTool {
             "required": ["url"]
         }),
         server_id: Some("builtin".to_string()),
+        annotations: Some(McpToolAnnotations {
+            read_only_hint: Some(true),
+            destructive_hint: Some(false),
+            idempotent_hint: Some(true),
+        }),
     }
 }
 
