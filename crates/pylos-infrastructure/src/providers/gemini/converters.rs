@@ -197,17 +197,35 @@ pub(crate) fn to_gemini_request(
 ) -> GeminiRequest {
     let mut contents: Vec<GeminiContent> = Vec::new();
     let mut system_parts: Vec<GeminiPart> = Vec::new();
+    let mut seen_non_system = false;
 
     for msg in &req.messages {
         match msg.role {
             MessageRole::System => {
-                system_parts.push(GeminiPart {
-                    text: msg.content.clone(),
-                    function_call: None,
-                    function_response: None,
-                });
+                if !seen_non_system {
+                    // Leading system messages stay in top-level system_instruction
+                    // to preserve Gemini prompt prefix caching.
+                    system_parts.push(GeminiPart {
+                        text: msg.content.clone(),
+                        function_call: None,
+                        function_response: None,
+                    });
+                } else {
+                    // Mid-conversation system instructions stay at their exact turn boundary
+                    // in contents instead of being hoisted to system_instruction.
+                    let text = msg.content.as_deref().unwrap_or("");
+                    contents.push(GeminiContent {
+                        role: "user".to_string(),
+                        parts: vec![GeminiPart {
+                            text: Some(format!("[SYSTEM INSTRUCTION]\n{}", text)),
+                            function_call: None,
+                            function_response: None,
+                        }],
+                    });
+                }
             }
             MessageRole::User => {
+                seen_non_system = true;
                 contents.push(GeminiContent {
                     role: "user".to_string(),
                     parts: vec![GeminiPart {
@@ -218,6 +236,7 @@ pub(crate) fn to_gemini_request(
                 });
             }
             MessageRole::Assistant => {
+                seen_non_system = true;
                 // Si l'assistant a émis des tool_calls, on les encode comme functionCall parts
                 if let Some(tool_calls) = &msg.tool_calls {
                     let parts: Vec<GeminiPart> = tool_calls
@@ -252,6 +271,7 @@ pub(crate) fn to_gemini_request(
                 }
             }
             MessageRole::Tool | MessageRole::Function => {
+                seen_non_system = true;
                 // Résultat d'outil → functionResponse part côté user
                 let name = msg.name.clone().unwrap_or_default();
                 let response_val: serde_json::Value = msg
@@ -596,6 +616,195 @@ pub(crate) fn map_gemini_error(status: u16, body: &str) -> pylos_core::error::Py
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Gemini Interactions API (v1beta/interactions) — Mid-conversation system_input
+// Doc: https://blog.google/innovation-and-ai/technology/developers-tools/gemini-api-mid-conversation-updates/
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Serialize)]
+pub(crate) struct GeminiInteractionRequest {
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_interaction_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_instruction: Option<String>,
+    pub input: Vec<GeminiInteractionStep>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub(crate) struct GeminiInteractionStep {
+    #[serde(rename = "type")]
+    pub step_type: String, // "system_input" | "user_input" | "model_output"
+    pub content: Vec<GeminiInteractionContent>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub(crate) struct GeminiInteractionContent {
+    #[serde(rename = "type")]
+    pub content_type: String, // "text"
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct GeminiInteractionResponse {
+    pub id: Option<String>,
+    #[allow(dead_code)]
+    pub model: Option<String>,
+    pub output_text: Option<String>,
+    pub outputs: Option<Vec<GeminiInteractionOutput>>,
+    pub usage: Option<GeminiInteractionUsage>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct GeminiInteractionOutput {
+    #[serde(rename = "type")]
+    #[allow(dead_code)]
+    pub output_type: Option<String>,
+    pub text: Option<String>,
+    pub content: Option<Vec<GeminiInteractionContent>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct GeminiInteractionUsage {
+    pub input_tokens: Option<i32>,
+    pub output_tokens: Option<i32>,
+    pub total_tokens: Option<i32>,
+    pub cached_tokens: Option<i32>,
+}
+
+/// Converts an OpenAI-style `ChatCompletionRequest` into a Gemini `Interactions` API request.
+///
+/// - When `previous_interaction_id` is `None`: leading `system` messages populate
+///   `system_instruction`; any `system` message appearing after a non-system turn is
+///   emitted as a `system_input` step at its exact position in `input`.
+/// - When `previous_interaction_id` is `Some(_)`: every `system` message in `messages`
+///   is treated as a mid-conversation update and emitted as a `system_input` step so
+///   the top-level `system_instruction` / prefix cache remains intact.
+pub(crate) fn to_gemini_interaction_request(
+    model: &str,
+    req: &pylos_core::domain::openai::ChatCompletionRequest,
+    previous_interaction_id: Option<&str>,
+) -> GeminiInteractionRequest {
+    let mut leading_system: Vec<String> = Vec::new();
+    let mut steps: Vec<GeminiInteractionStep> = Vec::new();
+    let mut seen_non_system = previous_interaction_id.is_some();
+
+    for msg in &req.messages {
+        let text = msg.content.as_deref().unwrap_or("").to_string();
+        match msg.role {
+            MessageRole::System => {
+                if !seen_non_system {
+                    leading_system.push(text);
+                } else {
+                    steps.push(GeminiInteractionStep {
+                        step_type: "system_input".to_string(),
+                        content: vec![GeminiInteractionContent {
+                            content_type: "text".to_string(),
+                            text,
+                        }],
+                    });
+                }
+            }
+            MessageRole::User | MessageRole::Tool | MessageRole::Function => {
+                seen_non_system = true;
+                steps.push(GeminiInteractionStep {
+                    step_type: "user_input".to_string(),
+                    content: vec![GeminiInteractionContent {
+                        content_type: "text".to_string(),
+                        text,
+                    }],
+                });
+            }
+            MessageRole::Assistant => {
+                seen_non_system = true;
+                steps.push(GeminiInteractionStep {
+                    step_type: "model_output".to_string(),
+                    content: vec![GeminiInteractionContent {
+                        content_type: "text".to_string(),
+                        text,
+                    }],
+                });
+            }
+        }
+    }
+
+    let system_instruction = if leading_system.is_empty() {
+        None
+    } else {
+        Some(leading_system.join("\n"))
+    };
+
+    GeminiInteractionRequest {
+        model: model.to_string(),
+        previous_interaction_id: previous_interaction_id.map(str::to_string),
+        system_instruction,
+        input: steps,
+    }
+}
+
+pub(crate) fn from_gemini_interaction_response(
+    resp: GeminiInteractionResponse,
+    model: &str,
+) -> PylosResponse {
+    let text = resp.output_text.or_else(|| {
+        resp.outputs.map(|outputs| {
+            outputs
+                .into_iter()
+                .filter_map(|o| {
+                    o.text.or_else(|| {
+                        o.content.map(|parts| {
+                            parts
+                                .into_iter()
+                                .map(|p| p.text)
+                                .collect::<Vec<_>>()
+                                .join("")
+                        })
+                    })
+                })
+                .collect::<Vec<_>>()
+                .join("")
+        })
+    });
+
+    let usage = resp.usage.map(|u| {
+        let input = u.input_tokens.unwrap_or(0);
+        let output = u.output_tokens.unwrap_or(0);
+        let total = u.total_tokens.unwrap_or(input + output);
+        Usage {
+            prompt_tokens: input,
+            completion_tokens: output,
+            total_tokens: total,
+            reasoning_tokens: None,
+            prompt_cache_hit_tokens: u.cached_tokens,
+            prompt_cache_miss_tokens: u.cached_tokens.map(|c| (input - c).max(0)),
+        }
+    });
+
+    let created = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+
+    PylosResponse::ChatCompletion(ChatCompletionResponse {
+        id: resp
+            .id
+            .unwrap_or_else(|| format!("gemini-int-{}", fastrand::u64(..))),
+        object: "chat.completion".to_string(),
+        created,
+        model: model.to_string(),
+        choices: vec![ChatCompletionChoice {
+            index: 0,
+            message: ChatCompletionMessage {
+                role: MessageRole::Assistant,
+                content: text,
+                ..Default::default()
+            },
+            finish_reason: Some("stop".to_string()),
+        }],
+        usage,
+    })
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Tests
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -653,6 +862,93 @@ mod tests {
         assert!(gemini.system_instruction.is_some());
         assert_eq!(gemini.contents.len(), 1);
         assert_eq!(gemini.contents[0].role, "user");
+    }
+
+    #[test]
+    fn test_mid_conversation_system_preserved_in_contents() {
+        let req = make_chat_req(vec![
+            ("system", "Initial policy"),
+            ("user", "Hi"),
+            ("assistant", "Hello!"),
+            ("system", "User is in California: include CCPA notice."),
+            ("user", "Show my addresses"),
+        ]);
+        let gemini = to_gemini_request(&req);
+
+        // Only the leading system message goes into system_instruction
+        let sys = gemini
+            .system_instruction
+            .expect("leading system_instruction");
+        assert_eq!(sys.parts.len(), 1);
+        assert_eq!(sys.parts[0].text.as_deref(), Some("Initial policy"));
+
+        // Mid-conversation system instruction stays at turn index 2 (after model, before user)
+        assert_eq!(gemini.contents.len(), 4);
+        assert_eq!(gemini.contents[0].role, "user");
+        assert_eq!(gemini.contents[1].role, "model");
+        assert_eq!(gemini.contents[2].role, "user");
+        assert_eq!(
+            gemini.contents[2].parts[0].text.as_deref(),
+            Some("[SYSTEM INSTRUCTION]\nUser is in California: include CCPA notice.")
+        );
+        assert_eq!(gemini.contents[3].role, "user");
+        assert_eq!(
+            gemini.contents[3].parts[0].text.as_deref(),
+            Some("Show my addresses")
+        );
+    }
+
+    #[test]
+    fn test_interactions_request_maps_mid_conversation_system_to_system_input() {
+        let req = make_chat_req(vec![
+            ("system", "The user is in California. Show CCPA disclosure."),
+            ("user", "Can you show me all stored addresses?"),
+        ]);
+
+        // With previous_interaction_id, system message becomes a native system_input step
+        let inter = to_gemini_interaction_request("gemini-4-hydrogen", &req, Some("int_abc123"));
+        assert_eq!(inter.previous_interaction_id.as_deref(), Some("int_abc123"));
+        assert!(inter.system_instruction.is_none());
+        assert_eq!(inter.input.len(), 2);
+        assert_eq!(inter.input[0].step_type, "system_input");
+        assert_eq!(
+            inter.input[0].content[0].text,
+            "The user is in California. Show CCPA disclosure."
+        );
+        assert_eq!(inter.input[1].step_type, "user_input");
+        assert_eq!(
+            inter.input[1].content[0].text,
+            "Can you show me all stored addresses?"
+        );
+    }
+
+    #[test]
+    fn test_interactions_response_parsing() {
+        let raw = r#"{
+            "id": "int_xyz789",
+            "model": "gemini-4-hydrogen",
+            "output_text": "CCPA notice: ...",
+            "usage": {
+                "input_tokens": 120,
+                "output_tokens": 30,
+                "total_tokens": 150,
+                "cached_tokens": 100
+            }
+        }"#;
+        let parsed: GeminiInteractionResponse = serde_json::from_str(raw).unwrap();
+        let PylosResponse::ChatCompletion(resp) =
+            from_gemini_interaction_response(parsed, "gemini-4-hydrogen")
+        else {
+            panic!("expected ChatCompletion");
+        };
+        assert_eq!(resp.id, "int_xyz789");
+        assert_eq!(
+            resp.choices[0].message.content.as_deref(),
+            Some("CCPA notice: ...")
+        );
+        let usage = resp.usage.unwrap();
+        assert_eq!(usage.prompt_cache_hit_tokens, Some(100));
+        assert_eq!(usage.prompt_cache_miss_tokens, Some(20));
     }
 
     #[test]

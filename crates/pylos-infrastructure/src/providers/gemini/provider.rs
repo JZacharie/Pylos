@@ -13,8 +13,10 @@ use pylos_core::domain::traits::{ChunkStream, Provider};
 use pylos_core::error::PylosError;
 
 use super::converters::{
-    from_gemini_embed_response, from_gemini_response, from_gemini_stream_chunk, map_gemini_error,
-    to_gemini_embed_request, to_gemini_request, GeminiBatchEmbedResponse, GeminiResponse,
+    from_gemini_embed_response, from_gemini_interaction_response, from_gemini_response,
+    from_gemini_stream_chunk, map_gemini_error, to_gemini_embed_request,
+    to_gemini_interaction_request, to_gemini_request, GeminiBatchEmbedResponse,
+    GeminiInteractionResponse, GeminiResponse,
 };
 
 const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
@@ -260,6 +262,107 @@ impl GeminiProvider {
             );
         }
     }
+
+    async fn post_gemini_json<Req: serde::Serialize + Sync, Resp: serde::de::DeserializeOwned>(
+        &self,
+        url: &str,
+        config: &ProviderConfig,
+        payload: &Req,
+    ) -> Result<Resp, PylosError> {
+        let pool_len = {
+            let pool = self.keys_pool.lock().unwrap_or_else(|e| e.into_inner());
+            pool.len()
+        };
+
+        if pool_len > 0 {
+            let mut attempts = 0;
+            loop {
+                let active_key = match self.get_active_key()? {
+                    Some(k) => k,
+                    None => {
+                        return Err(PylosError::RateLimitExceeded(
+                            "All Gemini API keys in the pool have exhausted their quota".into(),
+                        ));
+                    }
+                };
+                debug!(provider = "gemini", url = %url, key_name = %active_key.name, "Sending Gemini POST with pool key");
+
+                let response = self
+                    .client
+                    .post(url)
+                    .header("x-goog-api-key", &active_key.api_key)
+                    .json(payload)
+                    .send()
+                    .await
+                    .map_err(|e| {
+                        if e.is_timeout() {
+                            PylosError::Timeout(e.to_string())
+                        } else {
+                            PylosError::ProviderError {
+                                provider: "gemini".into(),
+                                message: e.to_string(),
+                            }
+                        }
+                    })?;
+
+                let status = response.status().as_u16();
+                if status == 429 {
+                    self.mark_key_exhausted(&active_key.api_key);
+                    attempts += 1;
+                    if attempts < pool_len {
+                        continue;
+                    }
+                    let body = response.text().await.unwrap_or_default();
+                    return Err(map_gemini_error(status, &body));
+                }
+
+                if !response.status().is_success() {
+                    let body = response.text().await.unwrap_or_default();
+                    warn!(provider = "gemini", status = status, body = %body, "Gemini returned error");
+                    return Err(map_gemini_error(status, &body));
+                }
+
+                return response.json::<Resp>().await.map_err(|e| {
+                    PylosError::Internal(format!("Failed to parse Gemini response: {}", e))
+                });
+            }
+        } else {
+            let api_key = self.select_key(config).ok_or_else(|| {
+                PylosError::InvalidRequest("No API key configured for Gemini".into())
+            })?;
+
+            debug!(provider = "gemini", url = %url, "Sending Gemini POST");
+
+            let response = self
+                .client
+                .post(url)
+                .header("x-goog-api-key", api_key)
+                .json(payload)
+                .send()
+                .await
+                .map_err(|e| {
+                    if e.is_timeout() {
+                        PylosError::Timeout(e.to_string())
+                    } else {
+                        PylosError::ProviderError {
+                            provider: "gemini".into(),
+                            message: e.to_string(),
+                        }
+                    }
+                })?;
+
+            let status = response.status().as_u16();
+            if !response.status().is_success() {
+                let body = response.text().await.unwrap_or_default();
+                warn!(provider = "gemini", status = status, body = %body, "Gemini returned error");
+                return Err(map_gemini_error(status, &body));
+            }
+
+            response.json::<Resp>().await.map_err(|e| {
+                PylosError::Internal(format!("Failed to parse Gemini response: {}", e))
+            })
+        }
+    }
 }
 
 impl Default for GeminiProvider {
@@ -284,109 +387,26 @@ impl Provider for GeminiProvider {
         match request {
             PylosRequest::ChatCompletion(req) => {
                 let model = self.normalize_model(&req.model);
+                if let Some(interaction_ref) = req
+                    .session_id
+                    .as_deref()
+                    .and_then(|s| s.strip_prefix("interaction:"))
+                {
+                    let prev_id = (!interaction_ref.is_empty() && interaction_ref != "new")
+                        .then_some(interaction_ref);
+                    let url = format!("{}/interactions", base_url);
+                    let inter_req = to_gemini_interaction_request(model, req, prev_id);
+                    let inter_resp: GeminiInteractionResponse =
+                        self.post_gemini_json(&url, config, &inter_req).await?;
+                    return Ok(from_gemini_interaction_response(inter_resp, model));
+                }
+
                 let url = format!("{}/models/{}:generateContent", base_url, model);
                 let gemini_req = to_gemini_request(req);
-
-                let pool_len = {
-                    let pool = self.keys_pool.lock().unwrap_or_else(|e| e.into_inner());
-                    pool.len()
-                };
-
-                if pool_len > 0 {
-                    let mut attempts = 0;
-                    loop {
-                        let active_key = match self.get_active_key()? {
-                            Some(k) => k,
-                            None => {
-                                return Err(PylosError::RateLimitExceeded(
-                                    "All Gemini API keys in the pool have exhausted their quota"
-                                        .into(),
-                                ));
-                            }
-                        };
-                        debug!(provider = "gemini", model = %model, url = %url, key_name = %active_key.name, "Sending Gemini generateContent with pool key");
-
-                        let response = self
-                            .client
-                            .post(&url)
-                            .header("x-goog-api-key", &active_key.api_key)
-                            .json(&gemini_req)
-                            .send()
-                            .await
-                            .map_err(|e| {
-                                if e.is_timeout() {
-                                    PylosError::Timeout(e.to_string())
-                                } else {
-                                    PylosError::ProviderError {
-                                        provider: "gemini".into(),
-                                        message: e.to_string(),
-                                    }
-                                }
-                            })?;
-
-                        let status = response.status().as_u16();
-                        if status == 429 {
-                            self.mark_key_exhausted(&active_key.api_key);
-                            attempts += 1;
-                            if attempts < pool_len {
-                                continue;
-                            }
-                            let body = response.text().await.unwrap_or_default();
-                            return Err(map_gemini_error(status, &body));
-                        }
-
-                        if !response.status().is_success() {
-                            let body = response.text().await.unwrap_or_default();
-                            warn!(provider = "gemini", status = status, body = %body, "Gemini returned error");
-                            return Err(map_gemini_error(status, &body));
-                        }
-
-                        let gemini_resp: GeminiResponse = response.json().await.map_err(|e| {
-                            PylosError::Internal(format!("Failed to parse Gemini response: {}", e))
-                        })?;
-
-                        debug!(provider = "gemini", model = %model, "Gemini generateContent successful");
-                        return Ok(from_gemini_response(gemini_resp, model));
-                    }
-                } else {
-                    let api_key = self.select_key(config).ok_or_else(|| {
-                        PylosError::InvalidRequest("No API key configured for Gemini".into())
-                    })?;
-
-                    debug!(provider = "gemini", model = %model, url = %url, "Sending Gemini generateContent");
-
-                    let response = self
-                        .client
-                        .post(&url)
-                        .header("x-goog-api-key", api_key)
-                        .json(&gemini_req)
-                        .send()
-                        .await
-                        .map_err(|e| {
-                            if e.is_timeout() {
-                                PylosError::Timeout(e.to_string())
-                            } else {
-                                PylosError::ProviderError {
-                                    provider: "gemini".into(),
-                                    message: e.to_string(),
-                                }
-                            }
-                        })?;
-
-                    let status = response.status().as_u16();
-                    if !response.status().is_success() {
-                        let body = response.text().await.unwrap_or_default();
-                        warn!(provider = "gemini", status = status, body = %body, "Gemini returned error");
-                        return Err(map_gemini_error(status, &body));
-                    }
-
-                    let gemini_resp: GeminiResponse = response.json().await.map_err(|e| {
-                        PylosError::Internal(format!("Failed to parse Gemini response: {}", e))
-                    })?;
-
-                    debug!(provider = "gemini", model = %model, "Gemini generateContent successful");
-                    Ok(from_gemini_response(gemini_resp, model))
-                }
+                let gemini_resp: GeminiResponse =
+                    self.post_gemini_json(&url, config, &gemini_req).await?;
+                debug!(provider = "gemini", model = %model, "Gemini generateContent successful");
+                Ok(from_gemini_response(gemini_resp, model))
             }
             PylosRequest::TextCompletion(_)
             | PylosRequest::Embedding(_)
