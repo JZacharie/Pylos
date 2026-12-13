@@ -6,7 +6,7 @@ on:
 jobs:
   promote:
     name: 🚀 Promote Dev to Production
-    runs-on: ubuntu-24.04
+    runs-on: pylos-runner
     permissions:
       contents: read
       packages: write

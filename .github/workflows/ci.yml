@@ -26,7 +26,7 @@ env:
 jobs:
   check:
     name: Check Rust (Clippy & Tests)
-    runs-on: ubuntu-24.04
+    runs-on: pylos-runner
     steps:
       - uses: actions/checkout@v6
       - name: Install Rust
@@ -53,7 +53,7 @@ jobs:
 
   check-ui:
     name: Check UI (TypeScript & Build)
-    runs-on: ubuntu-24.04
+    runs-on: pylos-runner
     steps:
       - uses: actions/checkout@v6
       - name: Setup Node
@@ -81,7 +81,7 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-24.04
+            runner: pylos-runner
           - arch: arm64
             runner: ubuntu-24.04-arm
     permissions:
@@ -135,7 +135,7 @@ jobs:
   merge-manifest:
     name: Merge Multi-Arch Manifests
     needs: [check, build-and-push]
-    runs-on: ubuntu-24.04
+    runs-on: pylos-runner
     permissions:
       contents: read
       packages: write
@@ -171,7 +171,7 @@ jobs:
   deploy-dev:
     name: Deploy Dev (restart pods)
     needs: [merge-manifest]
-    runs-on: ubuntu-24.04
+    runs-on: pylos-runner
     permissions:
       contents: read
     steps:
