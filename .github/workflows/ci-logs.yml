@@ -44,7 +44,7 @@ env:
 jobs:
   push-logs:
     name: Push run logs to OpenObserve
-    runs-on: pylos-runner
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Checkout repository
