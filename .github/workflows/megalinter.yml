@@ -25,6 +25,7 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
+          filter: blob:none
 
       - name: Run MegaLinter
         uses: oxsecurity/megalinter/flavors/cupcake@v9
