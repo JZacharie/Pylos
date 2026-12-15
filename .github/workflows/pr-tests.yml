@@ -229,5 +229,9 @@ jobs:
           else
             body="❌ **Pylos — tests en échec** — voir le run : ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           fi
-          # --repo : ce job ne clone pas le depot, gh ne peut pas deduire le depot du repertoire courant.
-          gh pr comment ${{ github.event.pull_request.number }} --repo "${{ github.repository }}" --body "$body"
+          # --repo : ce job ne clone pas le depot, utilisation de l'API REST GitHub via curl (gh non installe sur pylos-runner).
+          jq -n --arg body "$body" '{body: $body}' | curl -sfS -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "${{ github.api_url }}/repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
+            -d @-
