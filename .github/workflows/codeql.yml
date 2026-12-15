@@ -19,7 +19,7 @@ env:
 jobs:
   analyze:
     name: Analyze
-    runs-on: pylos-runner
+    runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: read
