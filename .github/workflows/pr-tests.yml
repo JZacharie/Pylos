@@ -31,7 +31,7 @@ jobs:
   # ───────────────────────────────────────────────────────────────────────────
   changes:
     name: Detect changes
-    runs-on: pylos-runner
+    runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
       ui: ${{ steps.filter.outputs.ui }}
@@ -77,7 +77,7 @@ jobs:
     name: Rust Lint
     needs: [changes]
     if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.should-skip != 'true'
-    runs-on: pylos-runner
+    runs-on: ubuntu-latest
     steps:
       - name: Harden the runner
         uses: step-security/harden-runner@v2
@@ -108,7 +108,7 @@ jobs:
     name: Rust Tests
     needs: [changes]
     if: needs.changes.outputs.rust == 'true' && needs.changes.outputs.should-skip != 'true'
-    runs-on: pylos-runner
+    runs-on: ubuntu-latest
     steps:
       - name: Harden the runner
         uses: step-security/harden-runner@v2
@@ -157,7 +157,7 @@ jobs:
     name: UI Build
     needs: [changes]
     if: needs.changes.outputs.ui == 'true' && needs.changes.outputs.should-skip != 'true'
-    runs-on: pylos-runner
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -188,7 +188,7 @@ jobs:
     name: Run Tests
     needs: [changes, rust-lint, rust-tests, security-audit, ui-build]
     if: always()
-    runs-on: pylos-runner
+    runs-on: ubuntu-latest
     steps:
       - name: Evaluate results
         id: eval
@@ -229,7 +229,7 @@ jobs:
           else
             body="❌ **Pylos — tests en échec** — voir le run : ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           fi
-          # --repo : ce job ne clone pas le depot, utilisation de l'API REST GitHub via curl (gh non installe sur pylos-runner).
+          # --repo : ce job ne clone pas le depot, utilisation de l'API REST GitHub via curl (gh non installe sur ubuntu-latest).
           jq -n --arg body "$body" '{body: $body}' | curl -sfS -X POST \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
