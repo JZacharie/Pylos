@@ -13,7 +13,7 @@ concurrency:
 jobs:
   megalinter:
     name: MegaLinter
-    runs-on: pylos-runner
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       statuses: write
