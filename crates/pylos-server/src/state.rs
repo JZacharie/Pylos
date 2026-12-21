@@ -1025,7 +1025,10 @@ pub fn hash_admin_secret(secret: &str) -> String {
 /// - legacy SHA-256 non salé (base existante), à re-hacher au prochain setup.
 pub fn verify_admin_secret(secret: &str, stored: &str) -> bool {
     if stored.starts_with("$argon2") {
-        use argon2::{password_hash::PasswordHash, password_hash::PasswordVerifier, Argon2};
+        use argon2::{
+            password_hash::{phc::PasswordHash, PasswordVerifier},
+            Argon2,
+        };
 
         return PasswordHash::new(stored)
             .ok()
