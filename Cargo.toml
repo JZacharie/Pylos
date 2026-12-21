@@ -43,7 +43,7 @@ moka = { version = "0.12", features = ["future"] }
 ring = "0.17"
 dotenvy = "0.15"
 # Hachage des secrets d'administration (Argon2id, sel aleatoire)
-argon2 = "0.5"
+argon2 = "0.6"
 
 [profile.release]
 opt-level = "z"

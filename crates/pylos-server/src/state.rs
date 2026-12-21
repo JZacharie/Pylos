@@ -1010,14 +1010,10 @@ pub fn hash_sha256(input: &str) -> String {
 /// Hache un secret d'administration (mot de passe du setup ou `PYLOS_ADMIN_KEY`)
 /// avec Argon2id et un sel aléatoire. La valeur produite est une chaîne PHC (`$argon2id$...`).
 pub fn hash_admin_secret(secret: &str) -> String {
-    use argon2::{
-        password_hash::{rand_core::OsRng, PasswordHasher, SaltString},
-        Argon2,
-    };
+    use argon2::{password_hash::PasswordHasher, Argon2};
 
-    let salt = SaltString::generate(&mut OsRng);
     Argon2::default()
-        .hash_password(secret.as_bytes(), &salt)
+        .hash_password(secret.as_bytes())
         .map(|hash| hash.to_string())
         .unwrap_or_default()
 }
@@ -1029,7 +1025,10 @@ pub fn hash_admin_secret(secret: &str) -> String {
 /// - legacy SHA-256 non salé (base existante), à re-hacher au prochain setup.
 pub fn verify_admin_secret(secret: &str, stored: &str) -> bool {
     if stored.starts_with("$argon2") {
-        use argon2::{password_hash::PasswordHash, password_hash::PasswordVerifier, Argon2};
+        use argon2::{
+            password_hash::{phc::PasswordHash, PasswordVerifier},
+            Argon2,
+        };
 
         return PasswordHash::new(stored)
             .ok()
