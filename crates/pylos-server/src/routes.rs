@@ -111,6 +111,12 @@ pub fn create_router_with_mnemosyne(state: AppState, mnemosyne_client: Mnemosyne
             "/virtual-keys/{id}/value",
             get(config::reveal_virtual_key_value),
         )
+        // Ephemeral Mission Virtual Keys (Phase 1 — Pylos#297)
+        .route("/v1/missions/keys", post(config::issue_mission_virtual_key))
+        .route(
+            "/v1/missions/keys/{mission_id}",
+            delete(config::revoke_mission_virtual_key),
+        )
         // Config management routes
         .route("/config", get(config::get_config))
         .route("/config/reload", post(config::reload_config))

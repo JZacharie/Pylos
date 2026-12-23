@@ -912,3 +912,299 @@ pub async fn get_finops_routing_stats(State(state): State<AppState>) -> impl Int
         "providers": avail.list_snapshots(),
     }))
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Phase 1 — Ephemeral Mission Virtual Keys & Zero-Bypass (Pylos#297)
+// POST   /v1/missions/keys
+// DELETE /v1/missions/keys/{mission_id}
+// ─────────────────────────────────────────────────────────────────────────────
+
+const SOVEREIGN_LOCAL_PROVIDERS: &[&str] = &[
+    "ollama",
+    "ollama-jo3",
+    "llama-cpp",
+    "lemonade-optimus",
+    "strata",
+    "strata-dev",
+];
+
+fn sanitize_mission_slug(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string()
+}
+
+fn build_mission_provider_configs(
+    sensitivity_level: &str,
+    configured_providers: &std::collections::HashMap<String, ProviderConfig>,
+) -> (bool, Vec<VkProviderConfig>) {
+    let is_sensitive = matches!(sensitivity_level, "high" | "critical");
+    if !is_sensitive {
+        return (
+            false,
+            vec![VkProviderConfig {
+                provider: "*".to_string(),
+                weight: 1.0,
+                allowed_models: vec!["*".to_string()],
+                key_names: vec!["*".to_string()],
+            }],
+        );
+    }
+
+    let mut local_configs: Vec<VkProviderConfig> = SOVEREIGN_LOCAL_PROVIDERS
+        .iter()
+        .filter(|p| configured_providers.is_empty() || configured_providers.contains_key(**p))
+        .map(|p| VkProviderConfig {
+            provider: (*p).to_string(),
+            weight: 1.0,
+            allowed_models: vec!["*".to_string()],
+            key_names: vec!["*".to_string()],
+        })
+        .collect();
+
+    if local_configs.is_empty() {
+        local_configs.push(VkProviderConfig {
+            provider: "ollama".to_string(),
+            weight: 1.0,
+            allowed_models: vec!["*".to_string()],
+            key_names: vec!["*".to_string()],
+        });
+    }
+
+    (true, local_configs)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct IssueMissionKeyRequest {
+    pub mission_id: String,
+    pub actor_name: String,
+    #[serde(default = "default_mission_sensitivity")]
+    pub sensitivity_level: String,
+    #[serde(default)]
+    pub ttl_seconds: Option<u64>,
+    #[serde(default)]
+    pub max_budget_usd: Option<f64>,
+    #[serde(default)]
+    pub rate_limit_rpm: Option<u32>,
+    #[serde(default)]
+    pub allowed_tools: Option<Vec<String>>,
+    #[serde(default)]
+    pub denied_tools: Option<Vec<String>>,
+}
+
+fn default_mission_sensitivity() -> String {
+    "medium".to_string()
+}
+
+pub async fn issue_mission_virtual_key(
+    State(state): State<AppState>,
+    Json(req): Json<IssueMissionKeyRequest>,
+) -> impl IntoResponse {
+    let slug = sanitize_mission_slug(&req.mission_id);
+    if slug.is_empty() || req.actor_name.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "mission_id and actor_name must be non-empty" })),
+        )
+            .into_response();
+    }
+
+    let sensitivity = req.sensitivity_level.trim().to_ascii_lowercase();
+    if !matches!(sensitivity.as_str(), "low" | "medium" | "high" | "critical") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "sensitivity_level must be one of: low, medium, high, critical"
+            })),
+        )
+            .into_response();
+    }
+
+    let ttl_secs = req.ttl_seconds.unwrap_or(3600).clamp(60, 7200);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let expires_at = now_ms + (ttl_secs as i64) * 1000;
+
+    let vk_id = format!("vk-mission-{}", slug);
+    let key_value = format!("sk-pylos-mission-{}-{}", slug, fastrand::u64(..));
+
+    let cfg = state.config_store.get().await;
+    let (local_only, provider_configs) =
+        build_mission_provider_configs(&sensitivity, &cfg.providers);
+
+    let vk_cfg = VirtualKeyConfig {
+        id: vk_id.clone(),
+        name: format!("mission:{}:{}", slug, req.actor_name.trim()),
+        description: Some(format!(
+            "Ephemeral mission contract key (actor={}, sensitivity={}, local_only={})",
+            req.actor_name.trim(),
+            sensitivity,
+            local_only
+        )),
+        value: Some(EnvVar::Literal(key_value.clone())),
+        is_active: true,
+        rate_limit_id: None,
+        provider_configs,
+        team_alias: Some(req.actor_name.trim().to_string()),
+        team_id: Some(format!("mission-{}", slug)),
+        organization_id: None,
+        access_group_id: Some(format!("sensitivity-{}", sensitivity)),
+        user_email: None,
+        user_id: Some(req.actor_name.trim().to_string()),
+        created_at: None,
+        created_by: Some("amaraki-talent-broker".to_string()),
+        updated_at: None,
+        last_active: None,
+        expires_at: Some(expires_at),
+        allowed_tools: req.allowed_tools.clone(),
+        denied_tools: req.denied_tools.clone(),
+    };
+
+    if let Err(e) = state.vk_store.upsert_key(&vk_cfg).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+
+    let rpm = req.rate_limit_rpm.unwrap_or(120);
+    let vk = pylos_core::domain::virtual_key::VirtualKey::new(key_value.clone(), &vk_cfg.name)
+        .with_rpm(rpm);
+    state.vk_registry.register(vk).await;
+
+    if let Some(max_budget) = req.max_budget_usd.filter(|b| b.is_finite() && *b > 0.0) {
+        let budget_cfg = pylos_core::domain::config::BudgetConfig {
+            id: format!("b-mission-{}", slug),
+            max_limit: max_budget,
+            reset_duration: pylos_core::domain::config::Duration("1d".to_string()),
+            current_usage: 0.0,
+            virtual_key_id: Some(vk_id.clone()),
+        };
+        if let Err(e) = state.budget_store.upsert_budget(&vk_id, &budget_cfg).await {
+            tracing::warn!(
+                mission_id = %slug,
+                vk_id = %vk_id,
+                error = %e,
+                "Failed to persist mission budget for ephemeral virtual key"
+            );
+        }
+    }
+
+    tracing::info!(
+        mission_id = %slug,
+        actor_name = %req.actor_name.trim(),
+        sensitivity = %sensitivity,
+        local_only = local_only,
+        ttl_seconds = ttl_secs,
+        expires_at = expires_at,
+        max_budget_usd = ?req.max_budget_usd,
+        "Issued ephemeral mission virtual key"
+    );
+
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "id": vk_id,
+            "mission_id": slug,
+            "actor_name": req.actor_name.trim(),
+            "sensitivity_level": sensitivity,
+            "local_only": local_only,
+            "key": key_value,
+            "expires_at": expires_at,
+            "ttl_seconds": ttl_secs,
+            "max_budget_usd": req.max_budget_usd,
+            "allowed_tools": req.allowed_tools,
+        })),
+    )
+        .into_response()
+}
+
+pub async fn revoke_mission_virtual_key(
+    State(state): State<AppState>,
+    Path(mission_id): Path<String>,
+) -> impl IntoResponse {
+    let slug = sanitize_mission_slug(&mission_id);
+    if slug.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "mission_id must be non-empty" })),
+        )
+            .into_response();
+    }
+
+    let vk_id = format!("vk-mission-{}", slug);
+    let key_value = match state.vk_store.get_key_by_id(&vk_id).await {
+        Ok(Some(vk)) => vk.value.as_ref().and_then(|v| v.resolve()),
+        _ => None,
+    };
+
+    match state.vk_store.delete_key(&vk_id).await {
+        Ok(true) => {
+            if let Some(ref val) = key_value {
+                state.vk_registry.deregister(val).await;
+            }
+            state.budget_store.delete_vk_entries(&vk_id).await;
+            state.rate_limit_store.delete_vk_entries(&vk_id).await;
+            tracing::info!(mission_id = %slug, vk_id = %vk_id, "Revoked ephemeral mission virtual key");
+            Json(json!({
+                "status": "revoked",
+                "mission_id": slug,
+                "id": vk_id,
+            }))
+            .into_response()
+        }
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Mission virtual key '{}' not found", vk_id) })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod mission_key_tests {
+    use super::*;
+
+    #[test]
+    fn test_sanitize_mission_slug() {
+        assert_eq!(
+            sanitize_mission_slug("Mission #42 / Prod"),
+            "mission--42---prod"
+        );
+        assert_eq!(sanitize_mission_slug("  abc_123-xyz  "), "abc_123-xyz");
+        assert_eq!(sanitize_mission_slug("   "), "");
+    }
+
+    #[test]
+    fn test_high_and_critical_enforce_sovereign_local_only() {
+        let empty = std::collections::HashMap::new();
+        let (local_high, cfgs_high) = build_mission_provider_configs("high", &empty);
+        assert!(local_high);
+        assert!(!cfgs_high.is_empty());
+        assert!(cfgs_high
+            .iter()
+            .all(|c| c.provider != "*" && c.provider != "anthropic" && c.provider != "gemini"));
+
+        let (local_low, cfgs_low) = build_mission_provider_configs("low", &empty);
+        assert!(!local_low);
+        assert_eq!(cfgs_low.len(), 1);
+        assert_eq!(cfgs_low[0].provider, "*");
+    }
+}
