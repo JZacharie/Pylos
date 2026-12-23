@@ -986,15 +986,20 @@ fn build_mission_provider_configs(
 #[derive(Debug, Deserialize)]
 pub struct IssueMissionKeyRequest {
     pub mission_id: String,
+    #[serde(alias = "agent_id")]
     pub actor_name: String,
-    #[serde(default = "default_mission_sensitivity")]
+    #[serde(default = "default_mission_sensitivity", alias = "sensitivity")]
     pub sensitivity_level: String,
     #[serde(default)]
     pub ttl_seconds: Option<u64>,
     #[serde(default)]
     pub max_budget_usd: Option<f64>,
     #[serde(default)]
+    pub max_budget_eur: Option<f64>,
+    #[serde(default)]
     pub rate_limit_rpm: Option<u32>,
+    #[serde(default)]
+    pub allowed_models: Option<Vec<String>>,
     #[serde(default)]
     pub allowed_tools: Option<Vec<String>>,
     #[serde(default)]
@@ -1003,6 +1008,25 @@ pub struct IssueMissionKeyRequest {
 
 fn default_mission_sensitivity() -> String {
     "medium".to_string()
+}
+
+/// Normalizes Section 9 sensitivity labels (`public`, `standard`, `sensitive`, `confidential`)
+/// as well as Pylos native labels (`low`, `medium`, `high`, `critical`).
+fn normalize_mission_sensitivity(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "low" | "public" => Some("low"),
+        "medium" | "standard" => Some("medium"),
+        "high" | "sensitive" => Some("high"),
+        "critical" | "confidential" => Some("critical"),
+        _ => None,
+    }
+}
+
+/// Resolves effective mission budget cap in USD (accepts `max_budget_usd` or `max_budget_eur` @ 1.08 USD/EUR).
+fn resolve_mission_budget_usd(max_usd: Option<f64>, max_eur: Option<f64>) -> Option<f64> {
+    max_usd
+        .filter(|b| b.is_finite() && *b > 0.0)
+        .or_else(|| max_eur.filter(|b| b.is_finite() && *b > 0.0).map(|e| (e * 1.08 * 10000.0).round() / 10000.0))
 }
 
 pub async fn issue_mission_virtual_key(
@@ -1018,16 +1042,15 @@ pub async fn issue_mission_virtual_key(
             .into_response();
     }
 
-    let sensitivity = req.sensitivity_level.trim().to_ascii_lowercase();
-    if !matches!(sensitivity.as_str(), "low" | "medium" | "high" | "critical") {
+    let Some(sensitivity) = normalize_mission_sensitivity(&req.sensitivity_level) else {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({
-                "error": "sensitivity_level must be one of: low, medium, high, critical"
+                "error": "sensitivity_level must be one of: low, medium, high, critical, public, standard, sensitive, confidential"
             })),
         )
             .into_response();
-    }
+    };
 
     let ttl_secs = req.ttl_seconds.unwrap_or(3600).clamp(60, 7200);
     let now_ms = std::time::SystemTime::now()
@@ -1040,8 +1063,14 @@ pub async fn issue_mission_virtual_key(
     let key_value = format!("sk-pylos-mission-{}-{}", slug, fastrand::u64(..));
 
     let cfg = state.config_store.get().await;
-    let (local_only, provider_configs) =
-        build_mission_provider_configs(&sensitivity, &cfg.providers);
+    let (local_only, mut provider_configs) =
+        build_mission_provider_configs(sensitivity, &cfg.providers);
+    if let Some(models) = req.allowed_models.as_ref().filter(|m| !m.is_empty()) {
+        for pc in &mut provider_configs {
+            pc.allowed_models = models.clone();
+        }
+    }
+    let effective_budget_usd = resolve_mission_budget_usd(req.max_budget_usd, req.max_budget_eur);
 
     let vk_cfg = VirtualKeyConfig {
         id: vk_id.clone(),
@@ -1084,7 +1113,7 @@ pub async fn issue_mission_virtual_key(
         .with_rpm(rpm);
     state.vk_registry.register(vk).await;
 
-    if let Some(max_budget) = req.max_budget_usd.filter(|b| b.is_finite() && *b > 0.0) {
+    if let Some(max_budget) = effective_budget_usd {
         let budget_cfg = pylos_core::domain::config::BudgetConfig {
             id: format!("b-mission-{}", slug),
             max_limit: max_budget,
@@ -1206,5 +1235,29 @@ mod mission_key_tests {
         assert!(!local_low);
         assert_eq!(cfgs_low.len(), 1);
         assert_eq!(cfgs_low[0].provider, "*");
+    }
+
+    #[test]
+    fn test_section9_sensitivity_aliases_and_budget_eur() {
+        let empty = std::collections::HashMap::new();
+        assert_eq!(normalize_mission_sensitivity("public"), Some("low"));
+        assert_eq!(normalize_mission_sensitivity("standard"), Some("medium"));
+        assert_eq!(normalize_mission_sensitivity("sensitive"), Some("high"));
+        assert_eq!(normalize_mission_sensitivity("confidential"), Some("critical"));
+        assert_eq!(normalize_mission_sensitivity("unknown"), None);
+
+        let (local_sens, _) =
+            build_mission_provider_configs(normalize_mission_sensitivity("sensitive").unwrap(), &empty);
+        assert!(local_sens);
+
+        let (local_conf, _) = build_mission_provider_configs(
+            normalize_mission_sensitivity("confidential").unwrap(),
+            &empty,
+        );
+        assert!(local_conf);
+
+        assert_eq!(resolve_mission_budget_usd(Some(1.5), Some(2.0)), Some(1.5));
+        assert_eq!(resolve_mission_budget_usd(None, Some(1.0)), Some(1.08));
+        assert_eq!(resolve_mission_budget_usd(None, Some(-5.0)), None);
     }
 }
