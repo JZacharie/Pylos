@@ -1,7 +1,8 @@
-use criterion::{black_box, criterion_group, criterion_main, Criterion};
+use criterion::{criterion_group, criterion_main, Criterion};
 use pylos_application::guardrails::{compute_moderation_scores, normalize_for_detection};
 use pylos_application::use_cases::inference::map_model_for_provider;
 use pylos_core::domain::openai::{ChatCompletionMessage, ChatCompletionRequest, MessageRole};
+use std::hint::black_box;
 
 fn bench_routing_map_model(c: &mut Criterion) {
     let allowed = vec![
