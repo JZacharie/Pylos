@@ -33,7 +33,7 @@ memgraph = ["dep:neo4rs"]
 
 [dev-dependencies]
 tempfile = "3"
-criterion = "0.5"
+criterion = "0.8"
 
 [[bench]]
 name = "hot_path"
